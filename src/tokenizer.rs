@@ -4278,6 +4278,8 @@ impl<'a> Tokenizer<'a> {
         };
 
         let mut location = state.location();
+        let mysql = dialect_of!(self is MySqlDialect);
+        let mut in_version_comment = false;
         loop {
             if self.cancellation.as_ref().is_some_and(|check| check()) {
                 return Err(TokenizerError {
@@ -4286,7 +4288,31 @@ impl<'a> Tokenizer<'a> {
                     location: state.location(),
                 });
             }
-            let token = self.next_token(&mut state, buf.last().map(|t| &t.token));
+            let token = if mysql && in_version_comment
+                && state.peek_nth(0) == Some('*')
+                && state.peek_nth(1) == Some('/')
+            {
+                state.next();
+                state.next();
+                in_version_comment = false;
+                Ok(Some(Token::Whitespace(Whitespace::Space)))
+            } else if mysql && !in_version_comment
+                && state.peek_nth(0) == Some('/')
+                && state.peek_nth(1) == Some('*')
+                && state.peek_nth(2) == Some('!')
+            {
+                if let Some(header_len) = Self::mysql_executable_comment_header_len(&state) {
+                    for _ in 0..header_len {
+                        state.next();
+                    }
+                    in_version_comment = true;
+                    Ok(Some(Token::Whitespace(Whitespace::Space)))
+                } else {
+                    self.next_token(&mut state, buf.last().map(|t| &t.token))
+                }
+            } else {
+                self.next_token(&mut state, buf.last().map(|t| &t.token))
+            };
             if state.cancelled {
                 return Err(TokenizerError {
                     source_kind: crate::tokenizer::MySqlSourceErrorKind::Message,
@@ -4295,6 +4321,9 @@ impl<'a> Tokenizer<'a> {
                 });
             }
             let Some(token) = token? else {
+                if in_version_comment {
+                    return self.tokenizer_error(state.location(), "Unterminated MySQL version comment");
+                }
                 break;
             };
             let span = location.span_to(state.location());
@@ -4316,6 +4345,17 @@ impl<'a> Tokenizer<'a> {
             location = state.location();
         }
         Ok(())
+    }
+
+    fn mysql_executable_comment_header_len(state: &State<'_>) -> Option<usize> {
+        let mut version = 0;
+        for index in 3..8 {
+            let Some(digit) = state.peek_nth(index).and_then(|ch| ch.to_digit(10)) else {
+                return Some(3);
+            };
+            version = version * 10 + digit;
+        }
+        (version <= 80046).then_some(8)
     }
 
     /// Re-tokenize optimizer hints from a multiline comment and add them to the buffer.
