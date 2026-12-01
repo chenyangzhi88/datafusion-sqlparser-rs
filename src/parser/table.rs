@@ -13,6 +13,32 @@
 use super::*;
 
 impl Parser<'_> {
+    pub(super) fn maybe_parse_rows_from_table_factor(
+        &mut self,
+    ) -> Result<Option<TableFactor>, ParserError> {
+        if !dialect_of!(self is PostgreSqlDialect | GenericDialect)
+            || !self.parse_keywords(&[Keyword::ROWS, Keyword::FROM])
+        {
+            return Ok(None);
+        }
+        self.expect_token(&Token::LParen)?;
+        let items = self.parse_comma_separated(Parser::parse_rows_from_item)?;
+        self.expect_token(&Token::RParen)?;
+        if items.is_empty() {
+            return parser_err!(
+                "ROWS FROM requires at least one function",
+                self.peek_token_ref().span.start
+            );
+        }
+        let with_ordinality = self.parse_keywords(&[Keyword::WITH, Keyword::ORDINALITY]);
+        let alias = self.maybe_parse_table_alias()?;
+        Ok(Some(TableFactor::RowsFrom {
+            items,
+            with_ordinality,
+            alias,
+        }))
+    }
+
     pub(super) fn parse_parenthesized_table_factor(&mut self) -> Result<TableFactor, ParserError> {
         // A left paren introduces either a derived table (i.e., a subquery)
         // or a nested join. It's nearly impossible to determine ahead of

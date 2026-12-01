@@ -7442,12 +7442,25 @@ pub enum AlterViewOptions {
     Set(Vec<SqlOption>),
     /// Restore the defaults of named relation options.
     Reset(Vec<Ident>),
+    /// Rename the view while keeping its identity.
+    RenameTo(Ident),
+    /// Rename an existing output attribute.
+    RenameColumn {
+        /// Current attribute name.
+        old_name: Ident,
+        /// Replacement attribute name.
+        new_name: Ident,
+    },
 }
 impl fmt::Display for AlterViewOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Set(options) => write!(f, "SET ({})", display_comma_separated(options)),
             Self::Reset(names) => write!(f, "RESET ({})", display_comma_separated(names)),
+            Self::RenameTo(name) => write!(f, "RENAME TO {name}"),
+            Self::RenameColumn { old_name, new_name } => {
+                write!(f, "RENAME COLUMN {old_name} TO {new_name}")
+            }
         }
     }
 }

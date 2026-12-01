@@ -10489,3 +10489,11 @@ fn parse_pg_routine_set_uses_the_statement_value_grammar() {
         assert_eq!(value.to_string(), spelling);
     }
 }
+
+#[test]
+fn parse_lateral_rows_from_with_ordinality() {
+    pg().one_statement_parses_to(
+        "SELECT p.a FROM src, LATERAL ROWS FROM (json_to_recordset(src.j) AS (a INT)) WITH ORDINALITY AS p(a, o)",
+        "SELECT p.a FROM src, ROWS FROM (json_to_recordset(src.j) AS (a INT)) WITH ORDINALITY AS p (a, o)",
+    );
+}

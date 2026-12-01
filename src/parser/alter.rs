@@ -30,6 +30,24 @@ use crate::{
 };
 
 impl Parser<'_> {
+    pub(super) fn maybe_parse_view_rename(
+        &mut self,
+    ) -> Result<Option<crate::ast::AlterViewOptions>, ParserError> {
+        use crate::ast::AlterViewOptions;
+
+        if !self.parse_keyword(Keyword::RENAME) {
+            return Ok(None);
+        }
+        if self.parse_keyword(Keyword::TO) {
+            return self.parse_identifier().map(AlterViewOptions::RenameTo).map(Some);
+        }
+        self.parse_keyword(Keyword::COLUMN);
+        let old_name = self.parse_identifier()?;
+        self.expect_keyword(Keyword::TO)?;
+        let new_name = self.parse_identifier()?;
+        Ok(Some(AlterViewOptions::RenameColumn { old_name, new_name }))
+    }
+
     /// Parse a table rename action after the already consumed RENAME.
     pub(super) fn parse_alter_table_rename(&mut self) -> Result<AlterTableOperation, ParserError> {
         Ok(

@@ -16132,7 +16132,7 @@ impl<'a> Parser<'a> {
                 self.expect_token(&Token::RParen)?;
                 Some(AlterViewOptions::Reset(names))
             } else {
-                None
+                self.maybe_parse_view_rename()?
             };
             if let Some(operation) = operation {
                 return Ok(Statement::AlterViewOptions {
@@ -16142,7 +16142,7 @@ impl<'a> Parser<'a> {
                 });
             }
             if if_exists || dialect_of!(self is PostgreSqlDialect) {
-                return self.expected_ref("SET or RESET", &self.peek_token());
+                return self.expected_ref("SET, RESET or RENAME", &self.peek_token());
             }
         }
         let columns = self.parse_view_columns()?;
@@ -22670,7 +22670,11 @@ impl<'a> Parser<'a> {
     #[cfg_attr(feature = "recursive-protection", recursive::recursive)]
     pub fn parse_table_factor(&mut self) -> Result<TableFactor, ParserError> {
         let _guard = self.recursion_counter.try_decrease()?;
-        if self.parse_keyword(Keyword::LATERAL) {
+        let lateral = self.parse_keyword(Keyword::LATERAL);
+        if let Some(rows) = self.maybe_parse_rows_from_table_factor()? {
+            return Ok(rows);
+        }
+        if lateral {
             if self.peek_keyword(Keyword::XMLTABLE) {
                 let xmltable_token = AttachedToken(self.expect_keyword(Keyword::XMLTABLE)?);
                 return self.parse_xml_table_factor(xmltable_token, true);
@@ -22714,25 +22718,6 @@ impl<'a> Parser<'a> {
             )
         {
             self.parse_values_table_factor()
-        } else if dialect_of!(self is PostgreSqlDialect | GenericDialect)
-            && self.parse_keywords(&[Keyword::ROWS, Keyword::FROM])
-        {
-            self.expect_token(&Token::LParen)?;
-            let items = self.parse_comma_separated(Parser::parse_rows_from_item)?;
-            self.expect_token(&Token::RParen)?;
-            if items.is_empty() {
-                return parser_err!(
-                    "ROWS FROM requires at least one function",
-                    self.peek_token_ref().span.start
-                );
-            }
-            let with_ordinality = self.parse_keywords(&[Keyword::WITH, Keyword::ORDINALITY]);
-            let alias = self.maybe_parse_table_alias()?;
-            Ok(TableFactor::RowsFrom {
-                items,
-                with_ordinality,
-                alias,
-            })
         } else if dialect_of!(self is BigQueryDialect | PostgreSqlDialect | GenericDialect)
             && self.parse_keyword(Keyword::UNNEST)
         {
