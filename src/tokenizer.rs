@@ -4110,7 +4110,10 @@ impl<'a> MySqlTokenCursor<'a> {
                 );
             }
             if let Some(builder) = self.plan_key.as_mut() {
-                match builder.observe(&token, &source, digest_adapter, self.standalone_plan_key) {
+                match builder.observe(
+                    &token, &source, token_location.span_to(end_location),
+                    digest_adapter, self.standalone_plan_key,
+                ) {
                     Some(true) if self.standalone_plan_key => self.reduce_canonical_null(source.range()),
                     Some(_) => {}
                     None => {

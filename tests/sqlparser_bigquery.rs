@@ -920,10 +920,7 @@ fn parse_typed_struct_syntax_bigquery() {
         &Expr::Struct {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::Datetime(None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("1999-01-01 01:23:34.45".into()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("1999-01-01 01:23:34.45".into()).with_empty_span(),
                 uses_odbc_syntax: false
             })],
             fields: vec![StructField {
@@ -1044,10 +1041,7 @@ fn parse_typed_struct_syntax_bigquery() {
         &Expr::Struct {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::Time(None, TimezoneInfo::None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("15:30:00".into()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("15:30:00".into()).with_empty_span(),
                 uses_odbc_syntax: false
             })],
             fields: vec![StructField {
@@ -1066,10 +1060,7 @@ fn parse_typed_struct_syntax_bigquery() {
         &Expr::Struct {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::Numeric(ExactNumberInfo::None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("1".into()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("1".into()).with_empty_span(),
                 uses_odbc_syntax: false
             })],
             fields: vec![StructField {
@@ -1084,10 +1075,7 @@ fn parse_typed_struct_syntax_bigquery() {
         &Expr::Struct {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::BigNumeric(ExactNumberInfo::None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("1".into()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("1".into()).with_empty_span(),
                 uses_odbc_syntax: false
             })],
             fields: vec![StructField {
@@ -1262,10 +1250,7 @@ fn parse_typed_struct_syntax_bigquery_and_generic() {
         &Expr::Struct {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::Datetime(None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("1999-01-01 01:23:34.45".into()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("1999-01-01 01:23:34.45".into()).with_empty_span(),
                 uses_odbc_syntax: false
             })],
             fields: vec![StructField {
@@ -1386,10 +1371,7 @@ fn parse_typed_struct_syntax_bigquery_and_generic() {
         &Expr::Struct {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::Time(None, TimezoneInfo::None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("15:30:00".into()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("15:30:00".into()).with_empty_span(),
                 uses_odbc_syntax: false
             })],
             fields: vec![StructField {
@@ -1408,10 +1390,7 @@ fn parse_typed_struct_syntax_bigquery_and_generic() {
         &Expr::Struct {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::Numeric(ExactNumberInfo::None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("1".into()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("1".into()).with_empty_span(),
                 uses_odbc_syntax: false
             })],
             fields: vec![StructField {
@@ -1426,10 +1405,7 @@ fn parse_typed_struct_syntax_bigquery_and_generic() {
         &Expr::Struct {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::BigNumeric(ExactNumberInfo::None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("1".into()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("1".into()).with_empty_span(),
                 uses_odbc_syntax: false
             })],
             fields: vec![StructField {
@@ -2525,10 +2501,7 @@ fn test_triple_quote_typed_strings() {
     assert_eq!(
         Expr::TypedString(TypedString {
             data_type: DataType::JSON,
-            value: ValueWithSpan {
-                value: Value::TripleDoubleQuotedString(r#"{"foo":"bar's"}"#.into()),
-                span: Span::empty(),
-            },
+            value: Value::TripleDoubleQuotedString(r#"{"foo":"bar's"}"#.into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr

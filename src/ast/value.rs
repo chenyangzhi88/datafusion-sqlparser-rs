@@ -1077,19 +1077,55 @@ source_visit_noop!(SqlSourceOccurrence, SqlCppPieceRange, SqlCppLedger);
 
 /// A projection's original grammar naming fact, not a second executable
 /// literal. Visitors must not rewrite/evaluate it along with the VALUE Item.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-pub struct MySqlProjectionLiteral(MySqlText);
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct MySqlProjectionLiteral(
+    MySqlText,
+    #[cfg_attr(feature = "serde", serde(skip))] Option<u16>,
+);
 
 impl MySqlProjectionLiteral {
     /// Retains the original literal grammar node for projection naming only.
     /// This does not evaluate or bind its VALUE, or acquire source admission.
     pub fn new(text: MySqlText) -> Self {
-        Self(text)
+        Self(text, None)
     }
     /// Borrows the original literal segments and their shared source owner.
     pub fn text(&self) -> &MySqlText {
         &self.0
+    }
+
+    /// Transient plan-key provenance of the compiler's original literal.
+    pub fn plan_slot(&self) -> Option<u16> {
+        self.1
+    }
+
+    /// Set or clear the slot proven by the statement's original tokenizer scan.
+    pub fn set_plan_slot(&mut self, slot: Option<u16>) {
+        self.1 = slot;
+    }
+}
+
+impl PartialEq for MySqlProjectionLiteral {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Eq for MySqlProjectionLiteral {}
+impl PartialOrd for MySqlProjectionLiteral {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for MySqlProjectionLiteral {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+impl core::hash::Hash for MySqlProjectionLiteral {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
     }
 }
 
@@ -1317,6 +1353,10 @@ pub struct ValueWithSpan {
     pub value: Value,
     /// The source `Span` covering the token(s) that produced the value.
     pub span: Span,
+    /// Optional zero-based slot of the original MySQL plan-key token. This
+    /// transient binder fact is outside source comparison and serialization.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub mysql_plan_slot: Option<u16>,
 }
 
 impl PartialEq for ValueWithSpan {
@@ -1482,7 +1522,7 @@ impl Value {
 
     /// Attach the provided `span` to this `Value` and return `ValueWithSpan`.
     pub fn with_span(self, span: Span) -> ValueWithSpan {
-        ValueWithSpan { value: self, span }
+        ValueWithSpan { value: self, span, mysql_plan_slot: None }
     }
 
     /// Convenience for attaching an empty span to this `Value`.

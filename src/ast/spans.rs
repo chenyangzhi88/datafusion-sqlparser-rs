@@ -3063,6 +3063,7 @@ pub mod tests {
                     SelectItem::UnnamedExpr(Expr::Value(ValueWithSpan {
                         value: Value::Placeholder(s),
                         span,
+                        ..
                     })) => {
                         assert_eq!(":fooBar", s);
                         assert_eq!(&Span::new((3, 3).into(), (3, 10).into()), span);

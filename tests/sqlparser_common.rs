@@ -1964,7 +1964,7 @@ fn parse_json_object() {
                 FunctionArg::ExprNamed {
                     name: Expr::Value(ValueWithSpan {
                         value: Value::SingleQuotedString(_),
-                        span: _
+                        ..
                     }),
                     arg: FunctionArgExpr::Expr(Expr::Function(_)),
                     operator: FunctionArgOperator::Colon
@@ -2002,7 +2002,7 @@ fn parse_json_object() {
                 FunctionArg::ExprNamed {
                     name: Expr::Value(ValueWithSpan {
                         value: Value::SingleQuotedString(_),
-                        span: _
+                        ..
                     }),
                     arg: FunctionArgExpr::Expr(Expr::Function(_)),
                     operator: FunctionArgOperator::Colon
@@ -4848,7 +4848,7 @@ fn parse_assert_message() {
             match message {
                 Expr::Value(ValueWithSpan {
                     value: Value::SingleQuotedString(s),
-                    span: _,
+                    ..
                 }) => assert_eq!(s, "No rows in my_table"),
                 _ => unreachable!(),
             };
@@ -6619,10 +6619,7 @@ fn parse_literal_date() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::Date,
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1999-01-01".into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1999-01-01".into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -6636,10 +6633,7 @@ fn parse_literal_time() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::Time(None, TimezoneInfo::None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("01:23:34".into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("01:23:34".into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -6653,10 +6647,7 @@ fn parse_literal_datetime() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::Datetime(None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1999-01-01 01:23:34.45".into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1999-01-01 01:23:34.45".into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -6670,10 +6661,7 @@ fn parse_literal_timestamp_without_time_zone() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::Timestamp(None, TimezoneInfo::None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1999-01-01 01:23:34".into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1999-01-01 01:23:34".into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -6689,10 +6677,7 @@ fn parse_literal_timestamp_with_time_zone() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::Timestamp(None, TimezoneInfo::Tz),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1999-01-01 01:23:34Z".into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1999-01-01 01:23:34Z".into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -7353,10 +7338,7 @@ fn parse_typed_strings() {
     assert_eq!(
         Expr::TypedString(TypedString {
             data_type: DataType::JSON,
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString(r#"{"foo":"bar"}"#.into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString(r#"{"foo":"bar"}"#.into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr
@@ -7380,10 +7362,7 @@ fn parse_bignumeric_keyword() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString(r#"0"#.into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString(r#"0"#.into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -7395,10 +7374,7 @@ fn parse_bignumeric_keyword() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString(r#"123456"#.into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString(r#"123456"#.into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -7410,10 +7386,7 @@ fn parse_bignumeric_keyword() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString(r#"-3.14"#.into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString(r#"-3.14"#.into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -7425,10 +7398,7 @@ fn parse_bignumeric_keyword() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString(r#"-0.54321"#.into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString(r#"-0.54321"#.into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -7440,10 +7410,7 @@ fn parse_bignumeric_keyword() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString(r#"1.23456e05"#.into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString(r#"1.23456e05"#.into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -7455,10 +7422,7 @@ fn parse_bignumeric_keyword() {
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString(r#"-9.876e-3"#.into()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString(r#"-9.876e-3"#.into()).with_empty_span(),
             uses_odbc_syntax: false
         }),
         expr_from_projection(only(&select.projection)),
@@ -17085,10 +17049,7 @@ fn test_select_from_first_with_cte() {
     let ast_select = ast.body.as_select().unwrap();
 
     let expected_body_select_projection =
-        vec![SelectItem::UnnamedExpr(Expr::Value(ValueWithSpan {
-            value: test_utils::number("1"),
-            span: Span::empty(),
-        }))];
+        vec![SelectItem::UnnamedExpr(Expr::Value(test_utils::number("1").with_empty_span()))];
 
     let expected_body_from = vec![TableWithJoins {
         relation: table_from_name(ObjectName::from(vec![Ident {
@@ -17162,10 +17123,7 @@ fn test_geometry_type() {
         all_dialects_where(|d| d.supports_geometric_types()).verified_expr(sql),
         Expr::TypedString(TypedString {
             data_type: DataType::GeometricType(GeometricTypeKind::Point),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1,2".to_string()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1,2".to_string()).with_empty_span(),
             uses_odbc_syntax: false
         })
     );
@@ -17175,10 +17133,7 @@ fn test_geometry_type() {
         all_dialects_where(|d| d.supports_geometric_types()).verified_expr(sql),
         Expr::TypedString(TypedString {
             data_type: DataType::GeometricType(GeometricTypeKind::Line),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1,2,3,4".to_string()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1,2,3,4".to_string()).with_empty_span(),
             uses_odbc_syntax: false
         })
     );
@@ -17188,10 +17143,7 @@ fn test_geometry_type() {
         all_dialects_where(|d| d.supports_geometric_types()).verified_expr(sql),
         Expr::TypedString(TypedString {
             data_type: DataType::GeometricType(GeometricTypeKind::GeometricPath),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1,2,3,4".to_string()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1,2,3,4".to_string()).with_empty_span(),
             uses_odbc_syntax: false
         })
     );
@@ -17200,10 +17152,7 @@ fn test_geometry_type() {
         all_dialects_where(|d| d.supports_geometric_types()).verified_expr(sql),
         Expr::TypedString(TypedString {
             data_type: DataType::GeometricType(GeometricTypeKind::GeometricBox),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1,2,3,4".to_string()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1,2,3,4".to_string()).with_empty_span(),
             uses_odbc_syntax: false
         })
     );
@@ -17213,10 +17162,7 @@ fn test_geometry_type() {
         all_dialects_where(|d| d.supports_geometric_types()).verified_expr(sql),
         Expr::TypedString(TypedString {
             data_type: DataType::GeometricType(GeometricTypeKind::Circle),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1,2,3".to_string()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1,2,3".to_string()).with_empty_span(),
             uses_odbc_syntax: false
         })
     );
@@ -17226,10 +17172,7 @@ fn test_geometry_type() {
         all_dialects_where(|d| d.supports_geometric_types()).verified_expr(sql),
         Expr::TypedString(TypedString {
             data_type: DataType::GeometricType(GeometricTypeKind::Polygon),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1,2,3,4".to_string()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1,2,3,4".to_string()).with_empty_span(),
             uses_odbc_syntax: false
         })
     );
@@ -17238,10 +17181,7 @@ fn test_geometry_type() {
         all_dialects_where(|d| d.supports_geometric_types()).verified_expr(sql),
         Expr::TypedString(TypedString {
             data_type: DataType::GeometricType(GeometricTypeKind::LineSegment),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("1,2,3,4".to_string()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("1,2,3,4".to_string()).with_empty_span(),
             uses_odbc_syntax: false
         })
     );

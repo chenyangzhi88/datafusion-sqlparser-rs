@@ -2,6 +2,10 @@
 
 use super::*;
 use core::{mem::size_of, ops::Range};
+#[cfg(not(feature = "std"))]
+use alloc::sync::Weak;
+#[cfg(feature = "std")]
+use std::sync::Weak;
 
 const MAX_TOKENS_BYTES: usize = 32 * 1024;
 const MAX_LITERALS: usize = 256;
@@ -106,14 +110,36 @@ pub struct MySqlPlanKeyScan {
     pub key: MySqlPlanKey,
     /// Original bytes of each slot in source order.
     pub literal_ranges: Vec<Range<usize>>,
+    literal_spans: Vec<Span>,
+    source: Weak<SqlSourceOwner>,
     delimiter: Option<usize>,
-    _admission: [Option<SqlSourceAdmission>; 5],
+    _admission: [Option<SqlSourceAdmission>; 6],
 }
 
 impl MySqlPlanKeyScan {
     /// Pairs each candidate's original range with its type.
     pub fn slots(&self) -> impl Iterator<Item = (&Range<usize>, &MySqlPlanLiteralType)> {
         self.literal_ranges.iter().zip(&self.key.literal_types)
+    }
+
+    /// Match the parser's original token occurrence, including its end.
+    pub fn slot_at(&self, span: Span) -> Option<usize> {
+        let mut slots = self.literal_spans.iter().enumerate()
+            .filter_map(|(ordinal, original)| (*original == span).then_some(ordinal));
+        let ordinal = slots.next()?;
+        slots.next().is_none().then_some(ordinal)
+    }
+
+    /// Borrow the same byte occurrence after its character Item was bound.
+    pub fn slot_for_source(&self, source: &SqlSourceOccurrence) -> Option<usize> {
+        if !Weak::ptr_eq(&self.source, &Arc::downgrade(source.owner()?)) {
+            return None;
+        }
+        let range = source.range();
+        let mut matches = self.literal_ranges.iter().enumerate()
+            .filter_map(|(ordinal, slot)| (*slot == range).then_some(ordinal));
+        let ordinal = matches.next()?;
+        matches.next().is_none().then_some(ordinal)
     }
 
     /// Whether the lexical delimiter agrees with the parser's statement end.
@@ -191,6 +217,8 @@ fn frame(
 #[derive(Default)]
 pub(super) struct Collector {
     ranges: AdmittedVec<Range<usize>>,
+    spans: AdmittedVec<Span>,
+    source: Weak<SqlSourceOwner>,
     types: AdmittedVec<MySqlPlanLiteralType>,
     shape: AdmittedVec<u8>,
     fixed: AdmittedVec<u8>,
@@ -219,6 +247,7 @@ impl Collector {
         &mut self,
         token: &Token,
         source: &SqlSourceOccurrence,
+        span: Span,
         adapter: &dyn MySqlSourceAdapter,
         standalone: bool,
     ) -> Option<bool> {
@@ -236,6 +265,7 @@ impl Collector {
             _ => None,
         };
         if !self.started {
+            self.source = Arc::downgrade(source.owner()?);
             self.ddl = matches!(
                 word,
                 Some(
@@ -365,8 +395,10 @@ impl Collector {
             Some(kind) => {
                 self.shape.values.push(1);
                 self.ranges.reserve(1, MAX_LITERALS, adapter)?;
+                self.spans.reserve(1, MAX_LITERALS, adapter)?;
                 self.types.reserve(1, MAX_LITERALS, adapter)?;
                 self.ranges.values.push(source.range());
+                self.spans.values.push(span);
                 self.types.values.push(kind);
             }
             None if (fixed && text) || boolean => {
@@ -469,9 +501,12 @@ impl Collector {
                 shape: self.shape.values,
             },
             literal_ranges: self.ranges.values,
+            literal_spans: self.spans.values,
+            source: self.source,
             delimiter: self.delimiter,
             _admission: [
                 self.ranges.admission,
+                self.spans.admission,
                 self.types.admission,
                 self.fixed.admission,
                 self.shape.admission,

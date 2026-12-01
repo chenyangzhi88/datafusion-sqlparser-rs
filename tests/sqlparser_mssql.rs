@@ -1017,7 +1017,7 @@ fn parse_mssql_json_object() {
                 FunctionArg::ExprNamed {
                     name: Expr::Value(ValueWithSpan {
                         value: Value::SingleQuotedString(_),
-                        span: _
+                        ..
                     }),
                     arg: FunctionArgExpr::Expr(Expr::Function(_)),
                     operator: FunctionArgOperator::Colon
@@ -1036,7 +1036,7 @@ fn parse_mssql_json_object() {
                 FunctionArg::ExprNamed {
                     name: Expr::Value(ValueWithSpan {
                         value: Value::SingleQuotedString(_),
-                        span: _
+                        ..
                     }),
                     arg: FunctionArgExpr::Expr(Expr::Subquery(_)),
                     operator: FunctionArgOperator::Colon
@@ -1070,7 +1070,7 @@ fn parse_mssql_json_object() {
                 FunctionArg::ExprNamed {
                     name: Expr::Value(ValueWithSpan {
                         value: Value::SingleQuotedString(_),
-                        span: _
+                        ..
                     }),
                     arg: FunctionArgExpr::Expr(Expr::CompoundIdentifier(_)),
                     operator: FunctionArgOperator::Colon
@@ -1081,7 +1081,7 @@ fn parse_mssql_json_object() {
                 FunctionArg::ExprNamed {
                     name: Expr::Value(ValueWithSpan {
                         value: Value::SingleQuotedString(_),
-                        span: _
+                        ..
                     }),
                     arg: FunctionArgExpr::Expr(Expr::CompoundIdentifier(_)),
                     operator: FunctionArgOperator::Colon
@@ -1092,7 +1092,7 @@ fn parse_mssql_json_object() {
                 FunctionArg::ExprNamed {
                     name: Expr::Value(ValueWithSpan {
                         value: Value::SingleQuotedString(_),
-                        span: _
+                        ..
                     }),
                     arg: FunctionArgExpr::Expr(Expr::CompoundIdentifier(_)),
                     operator: FunctionArgOperator::Colon
