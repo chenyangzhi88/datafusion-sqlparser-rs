@@ -24,24 +24,7 @@ impl Parser<'_> {
         &mut self,
         token: TokenWithSpan,
     ) -> Result<Statement, ParserError> {
-        let projection = self.parse_comma_separated(|parser| {
-            let start = parser.index;
-            let expr = parser.parse_expr()?;
-            if parser.tokens.raw().is_some() {
-                let (source_occurrence, cpp_piece_range) =
-                    parser.mysql_source_range(start, parser.index)?;
-                Ok(SelectItem::MySqlProjection {
-                    expr,
-                    alias: None,
-                    source_occurrence,
-                    cpp_piece_range,
-                    bound_cpp: None,
-                    source_literal: None,
-                })
-            } else {
-                Ok(SelectItem::UnnamedExpr(expr))
-            }
-        })?;
+        let projection = self.parse_comma_separated(Self::parse_select_item)?;
         let mut select = select(projection, Vec::new(), None);
         select.select_token = token.into();
         Ok(Statement::Query(Box::new(query(select, Vec::new()))))
