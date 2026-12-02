@@ -20769,6 +20769,47 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_postgres_cycle_mark(&mut self) -> Result<Expr, ParserError> {
+        if let Some(typed) = self.maybe_parse(|parser| {
+            let loc = parser.peek_token_ref().span.start;
+            if matches!(
+                &parser.peek_token_ref().token,
+                Token::Word(word)
+                    if word.quote_style.is_none()
+                        && matches!(
+                            word.keyword,
+                            Keyword::NOT
+                                | Keyword::DEFAULT
+                                | Keyword::TRUE
+                                | Keyword::FALSE
+                                | Keyword::NULL
+                                | Keyword::USING
+                                | Keyword::INTERVAL
+                        )
+            ) {
+                return parser_err!("not a typed CYCLE mark", loc);
+            }
+            let data_type = parser.parse_data_type()?;
+            if matches!(data_type, DataType::Interval { .. }) {
+                return parser_err!("interval uses interval parser", loc);
+            }
+            let value = parser.parse_value()?;
+            if !matches!(
+                &value.value,
+                Value::SingleQuotedString(_)
+                    | Value::EscapedStringLiteral(_)
+                    | Value::UnicodeStringLiteral(_)
+                    | Value::DollarQuotedString(_)
+            ) {
+                return parser_err!("expected typed string literal", value.span.start);
+            }
+            Ok(Expr::TypedString(TypedString {
+                data_type,
+                value,
+                uses_odbc_syntax: false,
+            }))
+        })? {
+            return Ok(typed);
+        }
         let value = self.parse_expr()?;
         if matches!(
             &value,
