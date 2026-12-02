@@ -22734,6 +22734,32 @@ impl<'a> Parser<'a> {
         if let Some(rows) = self.maybe_parse_rows_from_table_factor()? {
             return Ok(rows);
         }
+        if dialect_of!(self is PostgreSqlDialect | GenericDialect)
+            && matches!(
+                self.peek_tokens(),
+                [
+                    Token::Word(Word {
+                        keyword: Keyword::CAST,
+                        ..
+                    }),
+                    Token::LParen
+                ]
+            )
+        {
+            let cast_span = self.next_token().span;
+            let cast_expr = self.parse_cast_expr(CastKind::Cast)?;
+            let with_ordinality = self.parse_keywords(&[Keyword::WITH, Keyword::ORDINALITY]);
+            let alias = self.maybe_parse_table_alias()?;
+            return Ok(TableFactor::Function {
+                lateral,
+                name: ObjectName(vec![ObjectNamePart::Identifier(Ident::with_span(
+                    cast_span, "cast",
+                ))]),
+                args: vec![FunctionArg::Unnamed(FunctionArgExpr::Expr(cast_expr))],
+                with_ordinality,
+                alias,
+            });
+        }
         if lateral {
             if self.peek_keyword(Keyword::XMLTABLE) {
                 let xmltable_token = AttachedToken(self.expect_keyword(Keyword::XMLTABLE)?);
