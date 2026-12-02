@@ -287,7 +287,9 @@ impl Dialect for MySqlDialect {
     }
 
     fn parse_statement(&self, parser: &mut Parser) -> Option<Result<Statement, ParserError>> {
-        if parser.parse_keywords(&[Keyword::LOCK, Keyword::TABLES]) {
+        if parser.parse_keywords(&[Keyword::LOCK, Keyword::TABLES])
+            || parser.parse_keywords(&[Keyword::LOCK, Keyword::TABLE])
+        {
             Some(parse_lock_tables(parser))
         } else if parser.parse_keywords(&[Keyword::UNLOCK, Keyword::TABLES]) {
             Some(parse_unlock_tables(parser))

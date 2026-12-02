@@ -19,7 +19,6 @@ use sqlparser::ast::helpers::attached_token::AttachedToken;
 use sqlparser::ast::*;
 use sqlparser::dialect::{DatabricksDialect, GenericDialect};
 use sqlparser::parser::ParserError;
-use sqlparser::tokenizer::Span;
 use test_utils::*;
 
 #[macro_use]
@@ -404,10 +403,7 @@ fn data_type_timestamp_ntz() {
         databricks().verified_expr("TIMESTAMP_NTZ '2025-03-29T18:52:00'"),
         Expr::TypedString(TypedString {
             data_type: DataType::TimestampNtz(None),
-            value: ValueWithSpan {
-                value: Value::SingleQuotedString("2025-03-29T18:52:00".to_owned()),
-                span: Span::empty(),
-            },
+            value: Value::SingleQuotedString("2025-03-29T18:52:00".to_owned()).with_empty_span(),
             uses_odbc_syntax: false
         })
     );

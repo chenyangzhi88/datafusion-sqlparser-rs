@@ -464,7 +464,7 @@ fn parse_attach_database() {
             database_file_name:
                 Expr::Value(ValueWithSpan {
                     value: Value::SingleQuotedString(literal_name),
-                    span: _,
+                    ..
                 }),
             database: true,
         } => {

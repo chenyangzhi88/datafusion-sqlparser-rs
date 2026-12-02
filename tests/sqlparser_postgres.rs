@@ -6273,10 +6273,7 @@ fn parse_at_time_zone() {
         left: Box::new(Expr::AtTimeZone {
             timestamp: Box::new(Expr::TypedString(TypedString {
                 data_type: DataType::Timestamp(None, TimezoneInfo::None),
-                value: ValueWithSpan {
-                    value: Value::SingleQuotedString("2001-09-28 01:00".to_string()),
-                    span: Span::empty(),
-                },
+                value: Value::SingleQuotedString("2001-09-28 01:00".to_string()).with_empty_span(),
                 uses_odbc_syntax: false,
             })),
             time_zone: Box::new(Expr::Cast {
@@ -6447,7 +6444,7 @@ fn test_escaped_string_literal() {
     match pg().verified_expr(r#"E'\n'"#) {
         Expr::Value(ValueWithSpan {
             value: Value::EscapedStringLiteral(s),
-            span: _,
+            ..
         }) => {
             assert_eq!("\n", s);
         }
@@ -7171,7 +7168,7 @@ fn test_unicode_string_literal() {
         match pg_and_generic().verified_expr(input) {
             Expr::Value(ValueWithSpan {
                 value: Value::UnicodeStringLiteral(s),
-                span: _,
+                ..
             }) => {
                 assert_eq!(expected, s);
             }

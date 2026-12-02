@@ -59,6 +59,11 @@ use crate::{
     dialect::HiveDialect,
 };
 
+#[path = "mysql_plan_key.rs"]
+pub mod mysql_plan_key;
+
+use mysql_plan_key::{Collector as MySqlPlanKeyCollector, MySqlPlanKeyScan, MySqlPlanTextType};
+
 /// Actual MySQL binary-literal lexical production. It is not a Source
 /// capability, decoded-character domain, or a statement permission.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
@@ -1359,6 +1364,29 @@ pub trait MySqlSourceAdapter {
     fn canonical_digest_config(&self) -> Option<MySqlDigestConfig> {
         None
     }
+    /// The command owner can request a plan key independently of PFS collection.
+    fn captures_plan_key(&self) -> bool {
+        false
+    }
+    /// Configures canonical collection when PFS has no collector on this cursor.
+    fn plan_key_digest_config(&self) -> Option<MySqlDigestConfig> {
+        None
+    }
+    /// Receives the admitted syntax facts of a successfully parsed source.
+    fn publish_plan_key(&self, _scan: Arc<MySqlPlanKeyScan>) {}
+    /// Resolves a native text slot's source and default collation domain.
+    fn plan_key_text_type(&self, _text: &MySqlText, _charset: Option<&'static str>) -> Option<MySqlPlanTextType> {
+        None
+    }
+    /// Resolves a preceding underscore introducer to its native charset name.
+    fn plan_key_named_charset(&self, _name: &str) -> Option<&'static str> {
+        None
+    }
+    /// Resolves the name in a text slot's explicit COLLATE clause.
+    fn plan_key_named_collation(&self, _name: &str) -> Option<&'static str> {
+        None
+    }
+
     /// Hashes only this cursor's native canonical token bytes, never raw SQL.
     /// A source without the actual hash service remains explicitly unavailable.
     fn canonical_digest_hash(&self, _tokens: &[u8]) -> Option<[u8; 32]> {
@@ -3353,6 +3381,9 @@ pub struct MySqlTokenCursor<'a> {
     cpp: Vec<SqlCppPiece>,
     cpp_admission: Option<SqlSourceAdmission>,
     digest: Option<MySqlDigestCollector>,
+    plan_key: Option<MySqlPlanKeyCollector>,
+    publish_digest: bool,
+    standalone_plan_key: bool,
 }
 
 /// One token produced by the same tokenizer FSM, with original byte and CPP
@@ -3374,23 +3405,55 @@ pub struct MySqlSourceToken {
 
 impl<'a> MySqlTokenCursor<'a> {
     pub(crate) fn begin_canonical_digest(&mut self) -> Result<(), TokenizerError> {
+        self.begin_token_analysis(false)
+    }
+
+    /// Scans the first statement on this source without constructing an AST.
+    /// Unsupported lexical shapes and incomplete digests yield no key. The
+    /// same collector feeds a parser's existing cursor when opted in by the
+    /// adapter, so an ordinary command does not need this separate entry.
+    pub fn scan_plan_key(mut self) -> Result<Option<Arc<MySqlPlanKeyScan>>, TokenizerError> {
+        self.begin_token_analysis(true)?;
+        while let Some(token) = self.next_token()? {
+            if matches!(token.token.token, Token::SemiColon | Token::EOF) {
+                break;
+            }
+        }
+        self.finish_token_analysis().map(|(_, plan_key)| plan_key)
+    }
+
+    fn begin_token_analysis(&mut self, standalone: bool) -> Result<(), TokenizerError> {
         let raw = self.state.raw.as_ref().expect("raw cursor");
         if let Some(error) = raw.first_error(self.state.location()) {
             return Err(error);
         }
-        let Some(config) = raw
-            .adapter
-            .canonical_digest_config()
-            .filter(|config| config.capacity != 0)
-        else {
+        let observer = (!standalone)
+            .then(|| raw.adapter.canonical_digest_config())
+            .flatten()
+            .filter(|config| config.capacity != 0);
+        let plan = (standalone || raw.adapter.captures_plan_key())
+            .then(|| raw.adapter.plan_key_digest_config())
+            .flatten()
+            .filter(|config| config.capacity != 0);
+        let Some(mut config) = observer.or(plan) else {
             return Ok(());
         };
+        if observer.is_none() {
+            // A plan-only collector need not preallocate the entire ceiling
+            // for a short source. The longest native token framing adds four
+            // bytes of identity/length to its original identifier bytes.
+            let source_bytes = raw.source.range().len();
+            config.capacity = config.capacity.min(source_bytes.saturating_mul(5).saturating_add(16));
+        }
         if self.digest.is_some() {
             return Err(raw.record_error(TokenizerError::source(
                 "canonical collection was started twice".into(),
                 self.state.location(),
             )));
         }
+        self.publish_digest = observer.is_some();
+        self.standalone_plan_key = standalone;
+        self.plan_key = plan.map(|_| MySqlPlanKeyCollector::default());
         let Some(capacity) = config
             .capacity
             .checked_add(core::mem::size_of::<MySqlCanonicalDigest>())
@@ -3494,12 +3557,28 @@ impl<'a> MySqlTokenCursor<'a> {
     pub(crate) fn finish_canonical_digest(
         &mut self,
     ) -> Result<Option<MySqlCanonicalDigestReceipt>, TokenizerError> {
+        let (digest, plan_key) = self.finish_token_analysis()?;
+        if let Some(plan_key) = plan_key {
+            // MySqlTokenCursor::new always installs the original raw adapter.
+            self.state
+                .raw
+                .as_ref()
+                .expect("raw cursor")
+                .adapter
+                .publish_plan_key(plan_key);
+        }
+        Ok(digest)
+    }
+
+    fn finish_token_analysis(
+        &mut self,
+    ) -> Result<(Option<MySqlCanonicalDigestReceipt>, Option<Arc<MySqlPlanKeyScan>>), TokenizerError> {
         let raw = self.state.raw.as_ref().expect("raw cursor");
         if let Some(error) = raw.first_error(self.state.location()) {
             return Err(error);
         }
         let Some(mut digest) = self.digest.take() else {
-            return Ok(None);
+            return Ok((None, None));
         };
         digest.finish_period(None);
         digest.flush_word(None);
@@ -3520,17 +3599,26 @@ impl<'a> MySqlTokenCursor<'a> {
         } else {
             None
         };
+        let plan_key = self.plan_key.take().and_then(|builder| {
+            if digest.full {
+                return None;
+            }
+            builder.finish(hash?, raw.adapter)
+        });
+        if !self.publish_digest {
+            return Ok((None, plan_key));
+        }
         // Unavailable/resource facts require no new payload allocation: the
         // original admitted source keeps absence explicit. Other unavailable
         // branches already have the same original payload/header lease.
         if digest.admission.is_none() {
-            return Ok(Some(MySqlCanonicalDigestReceipt::Unavailable(
+            return Ok((Some(MySqlCanonicalDigestReceipt::Unavailable(
                 digest
                     .unavailable
                     .expect("unadmitted digest is unavailable"),
-            )));
+            )), plan_key));
         }
-        Ok(Some(MySqlCanonicalDigestReceipt::Collected(Arc::new(
+        Ok((Some(MySqlCanonicalDigestReceipt::Collected(Arc::new(
             MySqlCanonicalDigest {
                 tokens: digest.tokens,
                 hash,
@@ -3539,7 +3627,7 @@ impl<'a> MySqlTokenCursor<'a> {
                 unavailable: digest.unavailable,
                 _admission: digest.admission,
             },
-        ))))
+        ))), plan_key))
     }
 
     /// Reports a comment recognized by this cursor's actual byte FSM. Reading
@@ -3658,6 +3746,9 @@ impl<'a> MySqlTokenCursor<'a> {
             cpp: Vec::new(),
             cpp_admission: None,
             digest: None,
+            plan_key: None,
+            publish_digest: false,
+            standalone_plan_key: false,
         })
     }
 
@@ -4018,6 +4109,21 @@ impl<'a> MySqlTokenCursor<'a> {
                     ),
                 );
             }
+            if let Some(builder) = self.plan_key.as_mut() {
+                match builder.observe(
+                    &token, &source, token_location.span_to(end_location),
+                    digest_adapter, self.standalone_plan_key,
+                ) {
+                    Some(true) if self.standalone_plan_key => self.reduce_canonical_null(source.range()),
+                    Some(_) => {}
+                    None => {
+                        self.plan_key = None;
+                        if !self.publish_digest {
+                            self.digest = None;
+                        }
+                    }
+                }
+            }
             Ok(Some(MySqlSourceToken {
                 token: TokenWithSpan::new(token, token_location.span_to(end_location)),
                 source,
@@ -4278,6 +4384,8 @@ impl<'a> Tokenizer<'a> {
         };
 
         let mut location = state.location();
+        let mysql = dialect_of!(self is MySqlDialect);
+        let mut in_version_comment = false;
         loop {
             if self.cancellation.as_ref().is_some_and(|check| check()) {
                 return Err(TokenizerError {
@@ -4286,7 +4394,31 @@ impl<'a> Tokenizer<'a> {
                     location: state.location(),
                 });
             }
-            let token = self.next_token(&mut state, buf.last().map(|t| &t.token));
+            let token = if mysql && in_version_comment
+                && state.peek_nth(0) == Some('*')
+                && state.peek_nth(1) == Some('/')
+            {
+                state.next();
+                state.next();
+                in_version_comment = false;
+                Ok(Some(Token::Whitespace(Whitespace::Space)))
+            } else if mysql && !in_version_comment
+                && state.peek_nth(0) == Some('/')
+                && state.peek_nth(1) == Some('*')
+                && state.peek_nth(2) == Some('!')
+            {
+                if let Some(header_len) = Self::mysql_executable_comment_header_len(&state) {
+                    for _ in 0..header_len {
+                        state.next();
+                    }
+                    in_version_comment = true;
+                    Ok(Some(Token::Whitespace(Whitespace::Space)))
+                } else {
+                    self.next_token(&mut state, buf.last().map(|t| &t.token))
+                }
+            } else {
+                self.next_token(&mut state, buf.last().map(|t| &t.token))
+            };
             if state.cancelled {
                 return Err(TokenizerError {
                     source_kind: crate::tokenizer::MySqlSourceErrorKind::Message,
@@ -4295,6 +4427,9 @@ impl<'a> Tokenizer<'a> {
                 });
             }
             let Some(token) = token? else {
+                if in_version_comment {
+                    return self.tokenizer_error(state.location(), "Unterminated MySQL version comment");
+                }
                 break;
             };
             let span = location.span_to(state.location());
@@ -4316,6 +4451,17 @@ impl<'a> Tokenizer<'a> {
             location = state.location();
         }
         Ok(())
+    }
+
+    fn mysql_executable_comment_header_len(state: &State<'_>) -> Option<usize> {
+        let mut version = 0;
+        for index in 3..8 {
+            let Some(digit) = state.peek_nth(index).and_then(|ch| ch.to_digit(10)) else {
+                return Some(3);
+            };
+            version = version * 10 + digit;
+        }
+        (version <= 80046).then_some(8)
     }
 
     /// Re-tokenize optimizer hints from a multiline comment and add them to the buffer.

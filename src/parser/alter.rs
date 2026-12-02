@@ -24,7 +24,7 @@ use crate::{
         AlterUserPassword, AlterUserRemoveRoleDelegation, AlterUserSetPolicy, Expr, MfaMethodKind,
         Password, RenameTableNameKind, ResetConfig, RoleOption, SetConfigValue, Statement, UserPolicyKind,
     },
-    dialect::{MsSqlDialect, PostgreSqlDialect},
+    dialect::{MsSqlDialect, MySqlDialect, PostgreSqlDialect},
     keywords::Keyword,
     tokenizer::Token,
 };
@@ -76,6 +76,10 @@ impl Parser<'_> {
                 let table_name = self.parse_object_name(false)?;
                 AlterTableOperation::RenameTable {
                     table_name: RenameTableNameKind::As(table_name),
+                }
+            } else if dialect_of!(self is MySqlDialect) && !self.peek_keyword(Keyword::COLUMN) {
+                AlterTableOperation::RenameTable {
+                    table_name: RenameTableNameKind::To(self.parse_object_name(false)?),
                 }
             } else {
                 let _ = self.parse_keyword(Keyword::COLUMN); // [ COLUMN ]

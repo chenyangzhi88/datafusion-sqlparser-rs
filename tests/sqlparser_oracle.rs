@@ -23,7 +23,7 @@ use pretty_assertions::assert_eq;
 use sqlparser::{
     ast::{
         BinaryOperator, Expr, Ident, Insert, ObjectName, Query, QuoteDelimitedString, SetExpr,
-        Statement, TableAliasWithoutColumns, TableObject, Value, ValueWithSpan,
+        Statement, TableAliasWithoutColumns, TableObject, Value,
     },
     dialect::OracleDialect,
     parser::ParserError,
@@ -70,10 +70,7 @@ fn muldiv_have_higher_precedence_than_strconcat() {
                     right: Box::new(Expr::Value(number("5").into())),
                 }),
                 op: BinaryOperator::StringConcat,
-                right: Box::new(Expr::Value(ValueWithSpan {
-                    value: Value::SingleQuotedString("asdf".into()),
-                    span: Span::empty(),
-                })),
+                right: Box::new(Expr::Value(Value::SingleQuotedString("asdf".into()).with_empty_span())),
             }),
             op: BinaryOperator::StringConcat,
             // D
@@ -107,10 +104,7 @@ fn plusminus_have_same_precedence_as_strconcat() {
                         right: Box::new(Expr::Value(number("5").into())),
                     }),
                     op: BinaryOperator::StringConcat,
-                    right: Box::new(Expr::Value(ValueWithSpan {
-                        value: Value::SingleQuotedString(".3".into()),
-                        span: Span::empty(),
-                    })),
+                    right: Box::new(Expr::Value(Value::SingleQuotedString(".3".into()).with_empty_span())),
                 }),
                 op: BinaryOperator::StringConcat,
                 right: Box::new(Expr::Value(number("7").into())),

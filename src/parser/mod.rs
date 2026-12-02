@@ -208,6 +208,7 @@ mod alter;
 mod extensions;
 mod language;
 mod merge;
+mod mysql_queries;
 mod partition;
 mod table;
 mod xml;
@@ -1818,6 +1819,13 @@ impl<'a> Parser<'a> {
                 Keyword::RAISE => {
                     self.prev_token();
                     self.parse_raise_stmt().map(Into::into)
+                }
+                Keyword::DO if dialect_of!(self is MySqlDialect) => {
+                    self.parse_mysql_do(next_token)
+                }
+                Keyword::TABLE if dialect_of!(self is MySqlDialect) => {
+                    self.prev_token();
+                    self.parse_query().map(Into::into)
                 }
                 Keyword::DO if dialect_of!(self is PostgreSqlDialect | GenericDialect) => {
                     self.parse_do()
@@ -8006,10 +8014,12 @@ impl<'a> Parser<'a> {
                 .map(Into::into)
         } else if self.parse_keyword(Keyword::VIRTUAL) {
             self.parse_create_virtual_table()
+        } else if self.parse_keyword(Keyword::DATABASE)
+            || (dialect_of!(self is MySqlDialect) && self.parse_keyword(Keyword::SCHEMA))
+        {
+            self.parse_create_database()
         } else if self.parse_keyword(Keyword::SCHEMA) {
             self.parse_create_schema()
-        } else if self.parse_keyword(Keyword::DATABASE) {
-            self.parse_create_database()
         } else if self.parse_keyword(Keyword::ROLE)
             || (dialect_of!(self is PostgreSqlDialect) && self.parse_keyword(Keyword::GROUP))
         {
@@ -10029,6 +10039,20 @@ impl<'a> Parser<'a> {
     /// Parse optional parameters for the `CREATE VIEW` statement supported by [MySQL].
     ///
     /// [MySQL]: https://dev.mysql.com/doc/refman/9.1/en/create-view.html
+    /// Parse the optional DEFINER clause on a view or stored program header.
+    pub fn parse_mysql_definer(&mut self) -> Result<Option<GranteeName>, ParserError> {
+        if !self.parse_keyword(Keyword::DEFINER) {
+            return Ok(None);
+        }
+        self.expect_token(&Token::Eq)?;
+        let account = if dialect_of!(self is MySqlDialect) {
+            self.parse_mysql_account_name_with_host(true)?
+        } else {
+            self.parse_grantee_name()?
+        };
+        Ok(Some(account))
+    }
+
     fn parse_create_view_params(&mut self) -> Result<Option<CreateViewParams>, ParserError> {
         let algorithm = if self.parse_keyword(Keyword::ALGORITHM) {
             self.expect_token(&Token::Eq)?;
@@ -10052,12 +10076,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let definer = if self.parse_keyword(Keyword::DEFINER) {
-            self.expect_token(&Token::Eq)?;
-            Some(self.parse_grantee_name()?)
-        } else {
-            None
-        };
+        let definer = self.parse_mysql_definer()?;
         let security = if self.parse_keywords(&[Keyword::SQL, Keyword::SECURITY]) {
             Some(
                 match self.expect_one_of_keywords(&[Keyword::DEFINER, Keyword::INVOKER])? {
@@ -10850,7 +10869,9 @@ impl<'a> Parser<'a> {
         let persistent = dialect_of!(self is DuckDbDialect)
             && self.parse_one_of_keywords(&[Keyword::PERSISTENT]).is_some();
 
-        let object_type = if self.parse_keyword(Keyword::TABLE) {
+        let object_type = if self.parse_keyword(Keyword::TABLE)
+            || (dialect_of!(self is MySqlDialect) && self.parse_keyword(Keyword::TABLES))
+        {
             ObjectType::Table
         } else if self.parse_keyword(Keyword::COLLATION) {
             ObjectType::Collation
@@ -12589,7 +12610,12 @@ impl<'a> Parser<'a> {
 
         // <https://dev.mysql.com/doc/refman/8.4/en/create-table.html>
         // <https://clickhouse.com/docs/sql-reference/statements/create/table>
-        if self.parse_keywords(&[Keyword::ENGINE]) {
+        if self.parse_keyword(Keyword::ENGINE)
+            || (dialect_of!(self is MySqlDialect)
+                && self.peek_keyword(Keyword::TYPE)
+                && self.peek_nth_token_ref(1).token == Token::Eq
+                && self.parse_keyword(Keyword::TYPE))
+        {
             let _ = self.consume_token(&Token::Eq);
             let value = self.next_token();
 
@@ -16007,6 +16033,32 @@ impl<'a> Parser<'a> {
                     comment_token,
                     value_token,
                 });
+            } else if dialect_of!(self is MySqlDialect)
+                && (self.peek_mysql_words(&["ADD", "COLUMN"])
+                    && self.peek_nth_token_ref(2).token == Token::LParen
+                    || self.peek_keyword(Keyword::ADD)
+                        && self.peek_nth_token_ref(1).token == Token::LParen)
+            {
+                self.expect_keyword_is(Keyword::ADD)?;
+                let _ = self.parse_keyword(Keyword::COLUMN);
+                self.expect_token(&Token::LParen)?;
+                loop {
+                    let column_def = self.parse_column_def()?;
+                    let column_position = self.parse_column_position()?;
+                    self.mysql_source_push(
+                        &mut operations,
+                        AlterTableOperation::AddColumn {
+                            column_keyword: true,
+                            if_not_exists: false,
+                            column_def,
+                            column_position,
+                        },
+                    )?;
+                    if !self.consume_token(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.expect_token(&Token::RParen)?;
             } else {
                 let engine_option = self.dialect.supports_alter_table_engine_option()
                     && self.peek_keyword(Keyword::ENGINE);
@@ -18159,6 +18211,18 @@ impl<'a> Parser<'a> {
                 Keyword::TINYBLOB => Ok(DataType::TinyBlob),
                 Keyword::MEDIUMBLOB => Ok(DataType::MediumBlob),
                 Keyword::LONGBLOB => Ok(DataType::LongBlob),
+                Keyword::LONG
+                    if dialect_of!(self is MySqlDialect) && self.peek_keyword(Keyword::VARCHAR) =>
+                {
+                    self.next_token();
+                    Ok(DataType::MediumText)
+                }
+                Keyword::LONG
+                    if dialect_of!(self is MySqlDialect) && self.peek_keyword(Keyword::VARBINARY) =>
+                {
+                    self.next_token();
+                    Ok(DataType::MediumBlob)
+                }
                 Keyword::LONG if self.dialect.supports_long_type_as_bigint() => {
                     Ok(DataType::BigInt(None))
                 }
@@ -19906,7 +19970,11 @@ impl<'a> Parser<'a> {
             if dialect_of!(self is BigQueryDialect | OracleDialect | GenericDialect) {
                 (vec![], false)
             } else {
-                let tables = self.parse_comma_separated(|p| p.parse_object_name(false))?;
+                let tables = if dialect_of!(self is MySqlDialect) {
+                    self.parse_comma_separated(Self::parse_mysql_delete_target)?
+                } else {
+                    self.parse_comma_separated(|p| p.parse_object_name(false))?
+                };
                 self.expect_keyword_is(Keyword::FROM)?;
                 (tables, true)
             }
@@ -19917,6 +19985,15 @@ impl<'a> Parser<'a> {
         let (from, postgres_target_inheritance) = if dialect_of!(self is PostgreSqlDialect) {
             let (target, inheritance) = self.parse_postgres_dml_target()?;
             (vec![target], inheritance)
+        } else if dialect_of!(self is MySqlDialect)
+            && with_from_keyword
+            && tables.is_empty()
+            && self.peek_mysql_delete_wildcard_targets()
+        {
+            let targets = self.parse_comma_separated(|parser| {
+                parser.parse_mysql_delete_target().map(mysql_queries::table)
+            })?;
+            (targets, PostgresTargetInheritance::Default)
         } else {
             (
                 self.parse_comma_separated(Parser::parse_table_and_joins)?,
@@ -19970,6 +20047,50 @@ impl<'a> Parser<'a> {
             limit,
         }))
     }
+
+    fn peek_mysql_delete_wildcard_targets(&self) -> bool {
+        // DELETE FROM <targets> USING <references> has a separate target
+        // list. Use ordinary table references in the absence of a target .*.
+        let mut tokens = (self.index..)
+            .map_while(|index| self.tokens.get(index))
+            .map(|token| &token.token)
+            .filter(|token| !matches!(token, Token::Whitespace(_)))
+            .peekable();
+        let mut wildcard = false;
+        loop {
+            if !matches!(tokens.next(), Some(Token::Word(_))) {
+                return false;
+            }
+            while tokens.peek() == Some(&&Token::Period) {
+                tokens.next();
+                match tokens.next() {
+                    Some(Token::Word(_)) => {}
+                    Some(Token::Mul) => {
+                        wildcard = true;
+                        break;
+                    }
+                    _ => return false,
+                }
+            }
+            match tokens.next() {
+                Some(Token::Comma) => {}
+                Some(Token::Word(word)) if word.keyword == Keyword::USING => return wildcard,
+                _ => return false,
+            }
+        }
+    }
+
+    fn parse_mysql_delete_target(&mut self) -> Result<ObjectName, ParserError> {
+        let mut parts = Vec::new();
+        loop {
+            let part = self.parse_identifier()?;
+            self.mysql_source_push(&mut parts, part)?;
+            if !self.consume_token(&Token::Period) || self.consume_token(&Token::Mul) {
+                return Ok(ObjectName::from(parts));
+            }
+        }
+    }
+
 
     /// Parse a `KILL` statement, optionally specifying `CONNECTION`, `QUERY`, or `MUTATION`.
     /// KILL [CONNECTION | QUERY | MUTATION] processlist_id
@@ -20025,7 +20146,15 @@ impl<'a> Parser<'a> {
             analyze = self.parse_keyword(Keyword::ANALYZE);
             verbose = self.parse_keyword(Keyword::VERBOSE);
             if self.parse_keyword(Keyword::FORMAT) {
-                format = Some(self.parse_analyze_format_kind()?);
+                let parsed_format = self.parse_analyze_format_kind()?;
+                format = Some(match parsed_format {
+                    AnalyzeFormatKind::Keyword(AnalyzeFormat::TRADITIONAL)
+                        if dialect_of!(self is MySqlDialect) =>
+                    {
+                        AnalyzeFormatKind::Assignment(AnalyzeFormat::TRADITIONAL)
+                    }
+                    format => format,
+                });
             }
         }
 
@@ -20853,6 +20982,8 @@ impl<'a> Parser<'a> {
         } else if self.parse_keyword(Keyword::VALUE) {
             let is_mysql = dialect_of!(self is MySqlDialect);
             SetExpr::Values(self.parse_values(is_mysql, true)?)
+        } else if self.peek_keyword(Keyword::TABLE) && dialect_of!(self is MySqlDialect) {
+            self.parse_mysql_table_query()?
         } else if self.parse_keyword(Keyword::TABLE) {
             SetExpr::Table(Box::new(self.parse_as_table()?))
         } else {
@@ -22030,6 +22161,11 @@ impl<'a> Parser<'a> {
 
     /// Parse a `SHOW` statement and dispatch to specific SHOW handlers.
     pub fn parse_show(&mut self) -> Result<Statement, ParserError> {
+        if dialect_of!(self is MySqlDialect) {
+            if let Some(statement) = self.parse_mysql_show_metadata()? {
+                return Ok(statement);
+            }
+        }
         if dialect_of!(self is MySqlDialect | GenericDialect) {
             if self.parse_mysql_word("PROFILES") {
                 if let Some(raw) = self.tokens.raw() {
@@ -24097,6 +24233,11 @@ impl<'a> Parser<'a> {
     pub fn parse_join_constraint(&mut self, natural: bool) -> Result<JoinConstraint, ParserError> {
         if natural {
             Ok(JoinConstraint::Natural)
+        } else if dialect_of!(self is MySqlDialect)
+            && self.peek_keywords(&[Keyword::ON, Keyword::DUPLICATE, Keyword::KEY, Keyword::UPDATE])
+        {
+            // The enclosing INSERT consumes its clause after the source query.
+            Ok(JoinConstraint::None)
         } else if self.parse_keyword(Keyword::ON) {
             let constraint = self.parse_expr()?;
             Ok(JoinConstraint::On(constraint))
@@ -24718,6 +24859,22 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_mysql_account_name(&mut self) -> Result<GranteeName, ParserError> {
+        self.parse_mysql_account_name_with_host(false)
+    }
+
+    fn parse_mysql_definer_host(&mut self, definer: bool) -> Result<Ident, ParserError> {
+        if definer && self.peek_token_ref().token == Token::Mod {
+            let token = self.next_token();
+            Ok(Ident::with_quote_and_span('\'', token.span, "%"))
+        } else {
+            self.parse_account_identifier()
+        }
+    }
+
+    fn parse_mysql_account_name_with_host(
+        &mut self,
+        definer: bool,
+    ) -> Result<GranteeName, ParserError> {
         let name = if self.parse_keyword(Keyword::CURRENT_USER) {
             // CURRENT_USER [()] is an account grammar marker, not a
             // quoted account or an arbitrary scalar expression.
@@ -24731,7 +24888,9 @@ impl<'a> Parser<'a> {
             // Words (also used by user variables). Account grammar
             // consumes its real separator here, not an expression.
             let host = if user.quote_style.is_none() && user.value.contains('@') {
-                let (name, host) = user.value.split_once('@').unwrap();
+                let Some((name, host)) = user.value.split_once('@') else {
+                    return self.expected_ref("user@host account", self.peek_token_ref());
+                };
                 if name.is_empty()
                     || name.eq_ignore_ascii_case("CURRENT_USER")
                     || host.contains('@')
@@ -24740,14 +24899,14 @@ impl<'a> Parser<'a> {
                 }
                 let name = name.to_owned();
                 let host = if host.is_empty() {
-                    self.parse_account_identifier()?
+                    self.parse_mysql_definer_host(definer)?
                 } else {
                     Ident::new(host)
                 };
                 user.value = name;
                 Some(host)
             } else if self.consume_token(&Token::AtSign) {
-                Some(self.parse_account_identifier()?)
+                Some(self.parse_mysql_definer_host(definer)?)
             } else if matches!(&self.peek_token_ref().token,
                 Token::Word(word) if word.quote_style.is_none()
                     && word.value.starts_with('@') && !word.value.starts_with("@@"))
@@ -24761,6 +24920,8 @@ impl<'a> Parser<'a> {
                     return self.expected_ref("account host", self.peek_token_ref());
                 }
                 Some(Ident::new(host))
+            } else if definer {
+                Some(Ident::with_quote('\'', "%"))
             } else {
                 None
             };
