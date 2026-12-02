@@ -64,7 +64,7 @@ impl Dialect for PostgreSqlDialect {
     fn is_column_alias(&self, keyword: &Keyword, _parser: &mut Parser) -> bool {
         !matches!(
             keyword,
-            Keyword::CREATE | Keyword::GRANT | Keyword::WINDOW | Keyword::ON
+            Keyword::CREATE | Keyword::GRANT | Keyword::WINDOW | Keyword::ON | Keyword::FOR
         )
             && !crate::keywords::RESERVED_FOR_COLUMN_ALIAS.contains(keyword)
     }
