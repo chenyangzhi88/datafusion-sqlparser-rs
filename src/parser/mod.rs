@@ -18782,7 +18782,9 @@ impl<'a> Parser<'a> {
                 text.quote(),
                 self.mysql_system_text(&text)?,
             ))),
-            Token::SingleQuotedString(s) => Ok(Some(Ident::with_quote('\'', s))),
+            Token::SingleQuotedString(s) if !dialect_of!(self is PostgreSqlDialect) => {
+                Ok(Some(Ident::with_quote('\'', s)))
+            }
             Token::DoubleQuotedString(s) => Ok(Some(Ident::with_quote('\"', s))),
             _ => {
                 if after_as {
