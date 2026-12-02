@@ -2316,6 +2316,7 @@ fn test_bigquery_create_function() {
             determinism_specifier: None,
             remote_connection: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],

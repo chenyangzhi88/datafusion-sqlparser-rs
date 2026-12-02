@@ -4850,6 +4850,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             language: Some("plpgsql".into()),
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],
@@ -4894,6 +4895,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             language: Some("plpgsql".into()),
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],
@@ -4942,6 +4944,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             language: Some("plpgsql".into()),
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],
@@ -4990,6 +4993,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             language: Some("plpgsql".into()),
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],
@@ -5032,6 +5036,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             language: Some("plpgsql".into()),
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],
@@ -5059,7 +5064,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
 
 #[test]
 fn parse_create_function() {
-    let sql = "CREATE FUNCTION add(INTEGER, INTEGER) RETURNS INTEGER LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS 'select $1 + $2;'";
+    let sql = "CREATE FUNCTION add(INTEGER, INTEGER) RETURNS INTEGER LANGUAGE SQL IMMUTABLE STRICT COST 10000 PARALLEL SAFE AS 'select $1 + $2;'";
     assert_eq!(
         pg_and_generic().verified_stmt(sql),
         Statement::CreateFunction(CreateFunction {
@@ -5077,6 +5082,9 @@ fn parse_create_function() {
             language: Some("SQL".into()),
             behavior: Some(FunctionBehavior::Immutable),
             called_on_null: Some(FunctionCalledOnNull::Strict),
+            cost: Some(Expr::Value(
+                Value::Number("10000".parse().unwrap(), false).with_empty_span()
+            )),
             parallel: Some(FunctionParallel::Safe),
             security: None,
             set_params: vec![],
@@ -5218,6 +5226,7 @@ fn parse_create_function_c_with_module_pathname() {
             language: Some("c".into()),
             behavior: Some(FunctionBehavior::Immutable),
             called_on_null: None,
+            cost: None,
             parallel: Some(FunctionParallel::Safe),
             security: None,
             set_params: vec![],
@@ -5887,6 +5896,7 @@ fn parse_create_table_with_alias() {
 fn parse_create_table_with_partition_by() {
     let sql = "CREATE TABLE t1 (a INT, b TEXT) PARTITION BY RANGE(a)";
     let canonical = "CREATE TABLE t1 (a INT, b TEXT) PARTITION BY RANGE(a)";
+    pg().verified_stmt("CREATE TABLE t1 (a INT, b TEXT) PARTITION BY RANGE(a) WITH (fillfactor = 50)");
     let generic = TestedDialects::new(vec![Box::new(GenericDialect {})]).verified_stmt(sql);
     let Statement::CreateTable(generic) = generic else {
         panic!("expected generic table");
@@ -7088,6 +7098,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             ),
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],

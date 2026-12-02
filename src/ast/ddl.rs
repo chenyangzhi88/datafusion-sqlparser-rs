@@ -49,7 +49,7 @@ use crate::ast::{
     MySQLColumnPosition, MySqlText, ObjectName, OnCommit, OneOrManyWithParens, OperateFunctionArg,
     OrderByExpr, ProjectionSelect, Query, RefreshModeKind, ResetConfig, RowAccessPolicy,
     SequenceOptions, Spanned, SqlOption, StorageLifecyclePolicy, StorageSerializationPolicy,
-    TableVersion, Tag, TriggerEvent, TriggerExecBody, TriggerObject, TriggerPeriod,
+    TablePartitionBy, TableVersion, Tag, TriggerEvent, TriggerExecBody, TriggerObject, TriggerPeriod,
     TriggerReferencing, Value, ValueWithSpan, WrappedCollection,
 };
 use crate::display_utils::{Indent, NewLine, SpaceOrNewline};
@@ -4636,6 +4636,8 @@ impl fmt::Display for CreateTable {
         }
 
         match &self.table_options {
+            CreateTableOptions::With(_)
+                if matches!(&self.partition_by, Some(TablePartitionBy::PostgreSql { .. })) => (),
             CreateTableOptions::Plain(options) if options.is_empty() => (),
             options @ CreateTableOptions::With(_)
             | options @ CreateTableOptions::Plain(_)
@@ -4654,6 +4656,11 @@ impl fmt::Display for CreateTable {
         }
         if let Some(partition_by) = self.partition_by.as_ref() {
             write!(f, " PARTITION BY {partition_by}")?;
+            if let (TablePartitionBy::PostgreSql { .. }, options @ CreateTableOptions::With(_)) =
+                (partition_by, &self.table_options)
+            {
+                write!(f, " {options}")?;
+            }
         }
         if let Some(cluster_by) = self.cluster_by.as_ref() {
             write!(f, " CLUSTER BY {cluster_by}")?;
@@ -5048,6 +5055,8 @@ pub struct CreateFunction {
     ///
     /// [PostgreSQL](https://www.postgresql.org/docs/current/sql-createfunction.html)
     pub called_on_null: Option<FunctionCalledOnNull>,
+    /// PostgreSQL function execution cost.
+    pub cost: Option<Expr>,
     /// PARALLEL { UNSAFE | RESTRICTED | SAFE }
     ///
     /// [PostgreSQL](https://www.postgresql.org/docs/current/sql-createfunction.html)
@@ -5122,6 +5131,9 @@ impl fmt::Display for CreateFunction {
         }
         if let Some(called_on_null) = &self.called_on_null {
             write!(f, " {called_on_null}")?;
+        }
+        if let Some(cost) = &self.cost {
+            write!(f, " COST {cost}")?;
         }
         if let Some(parallel) = &self.parallel {
             write!(f, " {parallel}")?;

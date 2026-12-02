@@ -8743,6 +8743,7 @@ impl<'a> Parser<'a> {
             function_body: None,
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security,
             set_params: Vec::new(),
@@ -8914,6 +8915,7 @@ impl<'a> Parser<'a> {
             behavior: Option<FunctionBehavior>,
             function_body: Option<CreateFunctionBody>,
             called_on_null: Option<FunctionCalledOnNull>,
+            cost: Option<Expr>,
             parallel: Option<FunctionParallel>,
             security: Option<FunctionSecurity>,
         }
@@ -8974,6 +8976,9 @@ impl<'a> Parser<'a> {
                     "CALLED ON NULL INPUT | RETURNS NULL ON NULL INPUT | STRICT",
                 )?;
                 body.called_on_null = Some(FunctionCalledOnNull::Strict);
+            } else if self.parse_keyword(Keyword::COST) {
+                ensure_not_set(&body.cost, "COST")?;
+                body.cost = Some(self.parse_number()?);
             } else if self.parse_keyword(Keyword::PARALLEL) {
                 ensure_not_set(&body.parallel, "PARALLEL { UNSAFE | RESTRICTED | SAFE }")?;
                 if self.parse_keyword(Keyword::UNSAFE) {
@@ -9051,6 +9056,7 @@ impl<'a> Parser<'a> {
             return_type,
             behavior: body.behavior,
             called_on_null: body.called_on_null,
+            cost: body.cost,
             parallel: body.parallel,
             security: body.security,
             set_params,
@@ -9092,6 +9098,7 @@ impl<'a> Parser<'a> {
             return_type: None,
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],
@@ -9178,6 +9185,7 @@ impl<'a> Parser<'a> {
             using: None,
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],
@@ -9271,6 +9279,7 @@ impl<'a> Parser<'a> {
             using: None,
             behavior: None,
             called_on_null: None,
+            cost: None,
             parallel: None,
             security: None,
             set_params: vec![],
@@ -12467,10 +12476,11 @@ impl<'a> Parser<'a> {
             None
         };
 
-        // PostgreSQL supports `WITH ( options )`, before `AS`
-        let with_options = self.parse_options(Keyword::WITH)?;
-        if !with_options.is_empty() {
-            table_options = CreateTableOptions::With(with_options)
+        if !dialect_of!(self is PostgreSqlDialect) {
+            let with_options = self.parse_options(Keyword::WITH)?;
+            if !with_options.is_empty() {
+                table_options = CreateTableOptions::With(with_options);
+            }
         }
 
         let table_properties = self.parse_options(Keyword::TBLPROPERTIES)?;
@@ -12488,6 +12498,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+
+        if dialect_of!(self is PostgreSqlDialect) {
+            let with_options = self.parse_options(Keyword::WITH)?;
+            if !with_options.is_empty() {
+                table_options = CreateTableOptions::With(with_options);
+            }
+        }
 
         let mut cluster_by = None;
         if dialect_of!(self is BigQueryDialect | GenericDialect) {
@@ -15844,7 +15861,7 @@ impl<'a> Parser<'a> {
                 if self.parse_keyword(Keyword::DEFAULT) {
                     FunctionSetValue::Default
                 } else {
-                    FunctionSetValue::Values(self.parse_comma_separated(Parser::parse_expr)?)
+                    FunctionSetValue::Values(self.parse_set_values(false)?)
                 }
             };
             Some(AlterFunctionAction::Set(FunctionDefinitionSetParam {
