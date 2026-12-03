@@ -1182,6 +1182,51 @@ mod mysql_byte_source {
             .expect("actual statement")
     }
 
+    #[test]
+    fn direct_values_recycles_token_blocks_and_speculation_can_rewind() {
+        let facts = Facts::new("utf8mb4");
+        let mut sql = String::from("INSERT INTO t VALUES ");
+        for row in 0..1_000 {
+            if row != 0 {
+                sql.push(',');
+            }
+            sql.push_str("(1, -2, 'abc')");
+        }
+        let bytes = sql.into_bytes();
+        let owner = facts.owner(bytes);
+        let len = owner.bytes().len();
+        let dialect = MySqlDialect::with_options(false, false, false);
+        let parser = Parser::new(&dialect)
+            .try_with_mysql_source(owner.occurrence(0..len).unwrap(), &facts).unwrap();
+        parser.parse_next_mysql_source_with_body(|parser| {
+            let failure = parser.try_parse(|parser| {
+                parser.parse_statement()?;
+                Err::<(), _>(crate::parser::ParserError::ParserError("speculative failure".into()))
+            });
+            assert!(failure.is_err());
+            let raw = parser.tokens.raw().unwrap();
+            assert!(raw.retired.is_empty());
+            assert!(raw.blocks.borrow().0.len() > 10);
+            let statement = parser.parse_statement()?;
+            assert!(!parser.tokens.raw().unwrap().retired.is_empty());
+            Ok((statement, None::<()>))
+        }).unwrap().unwrap();
+
+        let (parsed, _) = Parser::new(&dialect)
+            .try_with_mysql_source(owner.occurrence(0..len).unwrap(), &facts).unwrap()
+            .parse_next_mysql_source_with_body(|parser| {
+                let statement = parser.parse_statement()?;
+                let raw = parser.tokens.raw().unwrap();
+                assert!(raw.retired.len() > 100);
+                assert!(raw.blocks.borrow().0.len() <= 4);
+                Ok((statement, None::<()>))
+            }).unwrap().unwrap();
+        let Statement::Insert(insert) = parsed.statement else { panic!("INSERT") };
+        let SetExpr::Values(values) = *insert.source.unwrap().body else { panic!("VALUES") };
+        assert_eq!(values.rows.len(), 1_000);
+        assert_eq!(parsed.source_occurrence.range(), 0..len);
+    }
+
     fn digest_facts() -> Facts {
         let mut facts = Facts::new("utf8mb4");
         facts.digest = Some(crate::tokenizer::MySqlDigestConfig {

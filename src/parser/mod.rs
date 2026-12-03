@@ -20,6 +20,10 @@ use alloc::{
     vec,
     vec::Vec,
 };
+#[cfg(not(feature = "std"))]
+use alloc::collections::VecDeque;
+#[cfg(feature = "std")]
+use std::collections::VecDeque;
 use core::{
     cell::{Cell, OnceCell, RefCell},
     fmt::{self, Display},
@@ -494,7 +498,8 @@ struct MySqlTokenBlock {
 
 /// The directory can grow without relocating published token cells.
 struct MySqlRawTokens<'a> {
-    blocks: RefCell<(Vec<MySqlTokenBlock>, Option<SqlSourceAdmission>)>,
+    blocks: RefCell<(VecDeque<MySqlTokenBlock>, Option<SqlSourceAdmission>)>,
+    retired: core::ops::Range<usize>,
     cursor: RefCell<MySqlTokenCursor<'a>>,
     filled: Cell<usize>,
     eof: Cell<bool>,
@@ -504,7 +509,8 @@ struct MySqlRawTokens<'a> {
 impl<'a> MySqlRawTokens<'a> {
     fn new(cursor: MySqlTokenCursor<'a>) -> Result<Self, TokenizerError> {
         Ok(Self {
-            blocks: RefCell::new((Vec::new(), None)),
+            blocks: RefCell::new((VecDeque::new(), None)),
+            retired: 0..0,
             cursor: RefCell::new(cursor),
             filled: Cell::new(0),
             eof: Cell::new(false),
@@ -514,9 +520,13 @@ impl<'a> MySqlRawTokens<'a> {
 
     fn block(&self, index: usize) -> Option<&[OnceCell<MySqlSourceToken>]> {
         let ordinal = index / MYSQL_TOKEN_BLOCK_SIZE;
+        if self.retired.contains(&ordinal) {
+            return None;
+        }
+        let ordinal = if ordinal >= self.retired.end { ordinal - self.retired.len() } else { ordinal };
         if let Some(block) = self.blocks.borrow().0.get(ordinal) {
             let slots = block.slots.as_ref() as *const [_];
-            // SAFETY: the directory never removes or replaces a boxed block.
+            // SAFETY: only an exclusive token owner can retire a block.
             return Some(unsafe { &*slots });
         }
         let mut directory = self.blocks.borrow_mut();
@@ -536,7 +546,7 @@ impl<'a> MySqlRawTokens<'a> {
                 Ok(MySqlTokenBlock { slots: slots.into_boxed_slice(), admission })
             };
             match add() {
-                Ok(block) => directory.0.push(block),
+                Ok(block) => directory.0.push_back(block),
                 Err(error) => {
                     let _ = self.error.set(error.into());
                     return None;
@@ -548,6 +558,28 @@ impl<'a> MySqlRawTokens<'a> {
         // at fixed addresses, and their contents are initialized once.
         Some(unsafe { &*slots })
     }
+    fn release_values_prefix(&mut self, start: usize, before: usize) {
+        // Keep the statement header and the current grammar lookbehind. A
+        // retired cell can be reused only through this exclusive borrow.
+        let first = start.div_ceil(MYSQL_TOKEN_BLOCK_SIZE);
+        let end = before / MYSQL_TOKEN_BLOCK_SIZE;
+        if end <= first {
+            return;
+        }
+        if self.retired.is_empty() {
+            self.retired = first..first;
+        }
+        let directory = &mut self.blocks.get_mut().0;
+        while self.retired.end < end {
+            let mut block = directory.remove(first).expect("consumed VALUES token block");
+            for slot in &mut *block.slots {
+                *slot = OnceCell::new();
+            }
+            directory.push_back(block);
+            self.retired.end += 1;
+        }
+    }
+
     fn get(&self, index: usize) -> Option<&MySqlSourceToken> {
         while self.filled.get() <= index && !self.eof.get() && self.error.get().is_none() {
             let next = self.cursor.borrow_mut().next_token();
@@ -777,6 +809,9 @@ pub struct Parser<'a> {
     // This is the real command's grammar termination policy, not a pre-scan
     // or the number of tokens currently demanded from a raw source.
     mysql_multi_statements: bool,
+    mysql_statement_start: Option<usize>,
+    mysql_recyclable_values: Option<usize>,
+    rewind_depth: usize,
     // Installed only by the raw saved-program callback entry. The header
     // parser stops before the body so the existing PSM compiler consumes the
     // same physical token/CPP owner, not a second lexer or displayed SQL.
@@ -819,6 +854,9 @@ impl<'a> Parser<'a> {
             cancellation: None,
             mysql_multi_statements: true,
             mysql_program_header_only: false,
+            mysql_statement_start: None,
+            mysql_recyclable_values: None,
+            rewind_depth: 0,
             mysql_secret_spans: Vec::new(),
             mysql_secret_admission: None,
         }
@@ -1108,6 +1146,7 @@ impl<'a> Parser<'a> {
         let (statement, program) = if comment_only {
             (None, None)
         } else {
+            self.mysql_statement_start = Some(self.next_non_whitespace_index());
             let parsed = parse_body(&mut self);
             self.check_source_error()?;
             let (statement, program) = parsed?;
@@ -7197,6 +7236,14 @@ impl<'a> Parser<'a> {
         self.peek_nth_token_no_skip(0)
     }
 
+    fn next_non_whitespace_index(&self) -> usize {
+        let mut index = self.index;
+        while self.tokens.get(index).is_some_and(|token| matches!(token.token, Token::Whitespace(_))) {
+            index += 1;
+        }
+        index
+    }
+
     /// Return nth token, possibly whitespace, that has not yet been processed.
     pub fn peek_nth_token_no_skip(&self, n: usize) -> TokenWithSpan {
         self.tokens
@@ -7823,7 +7870,10 @@ impl<'a> Parser<'a> {
             .tokens
             .raw()
             .and_then(|raw| raw.cursor.borrow().canonical_reduction_boundary());
-        match f(self) {
+        self.rewind_depth += 1;
+        let result = f(self);
+        self.rewind_depth -= 1;
+        match result {
             Ok(t) => Ok(t),
             Err(e) => {
                 // Unwind stack if limit exceeded
@@ -25071,6 +25121,7 @@ impl<'a> Parser<'a> {
 
     /// Parse an INSERT statement
     pub fn parse_insert(&mut self, insert_token: TokenWithSpan) -> Result<Statement, ParserError> {
+        let root_insert = self.mysql_statement_start == Some(self.get_current_index());
         let optimizer_hints = self.maybe_parse_optimizer_hints()?;
         let or = self.parse_conflict_clause();
         let priority = if !dialect_of!(self is MySqlDialect | GenericDialect) {
@@ -25184,7 +25235,13 @@ impl<'a> Parser<'a> {
                 } else if self.dialect.supports_insert_set() && self.parse_keyword(Keyword::SET) {
                     (None, self.parse_comma_separated(Parser::parse_assignment)?)
                 } else {
-                    (Some(self.parse_query()?), vec![])
+                    let recycle = root_insert && self.rewind_depth == 0
+                        && matches!(self.peek_token_ref().token, Token::Word(ref word)
+                            if matches!(word.keyword, Keyword::VALUES | Keyword::VALUE));
+                    self.mysql_recyclable_values = recycle.then(|| self.next_non_whitespace_index() + 1);
+                    let source = self.parse_query();
+                    self.mysql_recyclable_values = None;
+                    (Some(source?), vec![])
                 };
 
                 (
@@ -26657,6 +26714,11 @@ impl<'a> Parser<'a> {
     ) -> Result<Vec<Parens<Vec<Expr>>>, ParserError> {
         let raw = self.tokens.raw().expect("native VALUES cursor");
         let start = raw.cursor.borrow().consumed();
+        let recycle = (self.mysql_recyclable_values == Some(self.index))
+            .then_some(self.index);
+        if recycle.is_some() {
+            self.mysql_recyclable_values = None;
+        }
         let mut rows = Vec::new();
         let mut row_width: usize = 0;
         loop {
@@ -26689,12 +26751,15 @@ impl<'a> Parser<'a> {
                 let bytes = cursor.source().range().len().saturating_sub(consumed);
                 let estimate = (bytes / consumed.saturating_sub(start).max(1)).saturating_add(1);
                 drop(cursor);
-                self.reserve_mysql_values(&mut rows, estimate.clamp(1, 4096))?;
+                self.reserve_mysql_values(&mut rows, estimate.clamp(1, 16_384))?;
             } else if rows.len() == rows.capacity() {
                 let capacity = rows.capacity().saturating_mul(2);
                 self.reserve_mysql_values(&mut rows, capacity)?;
             }
             rows.push(Parens { opening_token, content, closing_token });
+            if let (Some(start), ParserTokenOwner::Raw(raw)) = (recycle, &mut self.tokens) {
+                raw.release_values_prefix(start, self.index.saturating_sub(2));
+            }
             if self.is_parse_comma_separated_end_with_trailing_commas(
                 self.options.trailing_commas, &Self::is_reserved_for_column_alias,
             ) {

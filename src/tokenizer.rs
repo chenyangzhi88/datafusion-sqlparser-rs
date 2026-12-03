@@ -1021,7 +1021,7 @@ impl<'a> State<'a> {
 
 /// Native facts supplied by the caller. The parser never recreates ctype,
 /// Unicode categories, MB width or validity from Rust character predicates.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MySqlLexicalUnit {
     /// Actual source bytes consumed by this native unit, bounded by the input.
     pub width: u8,
@@ -1729,6 +1729,27 @@ impl MySqlByteState<'_> {
         }
         Ok(Some(unit))
     }
+    // The caller proved a contiguous run of one-byte ASCII units without
+    // newlines. Bulk scans stop at a control checkpoint before resuming.
+    fn advance_ascii_run(&mut self, bytes: usize) -> Result<(), String> {
+        self.check_error()?;
+        let work = self.work.get();
+        if work == 0 || bytes >= 1024 - (work % 1024) {
+            if self.cancellation.as_ref().is_some_and(|check| check()) {
+                return Err(self.failure(MySqlSourceError {
+                    message: QUERY_CANCELLED_MESSAGE.into(),
+                    kind: MySqlSourceErrorKind::Cancelled,
+                }));
+            }
+            self.adapter.check_ascii_control().map_err(|error| self.failure(error))?;
+        }
+        self.work.set(work.wrapping_add(bytes));
+        self.offset += bytes;
+        self.location.column += bytes as u64;
+        self.peeked_ascii = None;
+        Ok(())
+    }
+
     fn advance_bytes(&mut self, bytes: usize) -> Result<(), String> {
         self.check_error()?;
         let end = self
@@ -4784,6 +4805,18 @@ impl<'a> Tokenizer<'a> {
                     prefix.is_some_and(|prefix| matches!(prefix, b'x' | b'X' | b'b' | b'B'));
                 let mut transformed: Option<(Vec<u8>, SqlSourceAdmission)> = None;
                 loop {
+                    if transformed.is_none() && raw.ascii_units.is_some() {
+                        let bytes = &raw.bytes()[raw.offset..];
+                        let len = bytes.iter().take(1024).take_while(|&&byte| {
+                            byte.is_ascii() && byte != quote && !matches!(byte, b'\\' | b'\n')
+                        }).count();
+                        if len != 0 {
+                            raw.advance_ascii_run(len).map_err(&fail)?;
+                        }
+                        if len == 1024 {
+                            continue;
+                        }
+                    }
                     let Some(next) = raw.unit_at(raw.offset).map_err(&fail)? else {
                         return Err(fail("unterminated MySQL quoted text".into()));
                     };
@@ -7171,6 +7204,28 @@ fn admitted_numeric_digits(
     mut predicate: impl FnMut(char, Option<char>) -> bool,
 ) -> Result<AdmittedTokenText, TokenizerError> {
     let mut text = AdmittedTokenText::new();
+    while let Some(raw) = chars.raw.as_ref().filter(|raw| raw.ascii_units.is_some()) {
+        let len = raw.bytes()[raw.offset..].iter().take(1024).take_while(|&&byte| {
+            byte.is_ascii_digit() && predicate(char::from(byte), None)
+        }).count();
+        if len == 0 {
+            break;
+        }
+        let digits = core::str::from_utf8(&raw.bytes()[raw.offset..raw.offset + len])
+            .expect("checked ASCII digits");
+        text.append(chars, digits)?;
+        let location = chars.location();
+        chars.raw.as_mut().expect("ASCII source").advance_ascii_run(len)
+            .map_err(|message| TokenizerError {
+                source_kind: MySqlSourceErrorKind::Message,
+                message,
+                location,
+            })?;
+        chars.col += len as u64;
+        if len < 1024 {
+            break;
+        }
+    }
     while let Some(&value) = chars.peek() {
         // Only the existing underscore-separator rule requires a following
         // character. A rejected delimiter must not demand the next statement.
