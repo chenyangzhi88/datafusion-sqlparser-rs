@@ -1218,7 +1218,9 @@ mod mysql_byte_source {
                 let statement = parser.parse_statement()?;
                 let raw = parser.tokens.raw().unwrap();
                 assert!(raw.retired.len() > 100);
-                assert!(raw.blocks.borrow().0.len() <= 4);
+                // The lookahead blocks stay pinned. The bulk suffix still
+                // needs at most one header block and two streaming blocks.
+                assert!(raw.blocks.borrow().0.len() <= crate::parser::MYSQL_LOOKAHEAD_TOKEN_BLOCKS + 3);
                 Ok((statement, None::<()>))
             }).unwrap().unwrap();
         let Statement::Insert(insert) = parsed.statement else { panic!("INSERT") };

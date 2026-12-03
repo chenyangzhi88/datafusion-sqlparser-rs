@@ -489,7 +489,7 @@ enum ParserState {
     ColumnDefinition,
 }
 
-const MYSQL_INITIAL_TOKEN_BLOCK_SIZE: usize = 2;
+const MYSQL_LOOKAHEAD_TOKEN_BLOCKS: usize = 2;
 const MYSQL_TOKEN_BLOCK_SIZE: usize = 64;
 
 struct MySqlTokenBlock {
@@ -533,8 +533,8 @@ impl<'a> MySqlRawTokens<'a> {
         }
         // Admit a small lookahead block at construction. Full streaming
         // blocks are needed only when the lexer produces more tokens.
-        let size = if directory.0.is_empty() {
-            MYSQL_INITIAL_TOKEN_BLOCK_SIZE
+        let size = if directory.0.len() < MYSQL_LOOKAHEAD_TOKEN_BLOCKS {
+            1
         } else {
             MYSQL_TOKEN_BLOCK_SIZE
         };
@@ -546,9 +546,12 @@ impl<'a> MySqlRawTokens<'a> {
     }
 
     fn block_position(index: usize) -> (usize, usize) {
-        match index.checked_sub(MYSQL_INITIAL_TOKEN_BLOCK_SIZE) {
-            Some(index) => (1 + index / MYSQL_TOKEN_BLOCK_SIZE, index % MYSQL_TOKEN_BLOCK_SIZE),
-            None => (0, index),
+        match index.checked_sub(MYSQL_LOOKAHEAD_TOKEN_BLOCKS) {
+            Some(index) => (
+                MYSQL_LOOKAHEAD_TOKEN_BLOCKS + index / MYSQL_TOKEN_BLOCK_SIZE,
+                index % MYSQL_TOKEN_BLOCK_SIZE,
+            ),
+            None => (index, 0),
         }
     }
 
@@ -590,8 +593,9 @@ impl<'a> MySqlRawTokens<'a> {
     fn release_values_prefix(&mut self, start: usize, before: usize) {
         // Keep the statement header and the current grammar lookbehind. A
         // retired cell can be reused only through this exclusive borrow.
-        // The small initial block stays pinned with the statement header.
-        let first = 1 + start.saturating_sub(MYSQL_INITIAL_TOKEN_BLOCK_SIZE).div_ceil(MYSQL_TOKEN_BLOCK_SIZE);
+        // The small lookahead blocks stay pinned with the statement header.
+        let first = MYSQL_LOOKAHEAD_TOKEN_BLOCKS
+            + start.saturating_sub(MYSQL_LOOKAHEAD_TOKEN_BLOCKS).div_ceil(MYSQL_TOKEN_BLOCK_SIZE);
         let end = Self::block_position(before).0;
         if end <= first {
             return;

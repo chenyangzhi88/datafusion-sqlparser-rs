@@ -4115,7 +4115,7 @@ impl<'a> MySqlTokenCursor<'a> {
                 let capacity =
                     self.cpp
                         .capacity()
-                        .max(16)
+                        .max(8)
                         .checked_mul(2)
                         .ok_or_else(|| TokenizerError {
                             source_kind: crate::tokenizer::MySqlSourceErrorKind::Message,
