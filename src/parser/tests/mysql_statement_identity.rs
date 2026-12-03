@@ -1227,6 +1227,33 @@ mod mysql_byte_source {
         assert_eq!(parsed.source_occurrence.range(), 0..len);
     }
 
+    #[test]
+    fn direct_values_cells_preserve_literals_and_expression_fallback() {
+        let facts = Facts::new("utf8mb4");
+        let parsed = parsed(
+            b"INSERT INTO t VALUES (001, -2, +3, 'plain', NULL, TRUE, FALSE, 4 + 5, 'a' 'b')",
+            &facts,
+            false,
+            false,
+        );
+        let Statement::Insert(insert) = parsed.statement else { panic!("INSERT") };
+        let SetExpr::Values(values) = *insert.source.unwrap().body else { panic!("VALUES") };
+        let row = &values.rows[0];
+        assert!(matches!(&row[0], Expr::Value(value) if matches!(value.value, Value::Number(..))));
+        #[cfg(not(feature = "bigdecimal"))]
+        assert_eq!(row[0].to_string(), "001");
+        assert_eq!(row[1].to_string(), "-2");
+        assert_eq!(row[2].to_string(), "+3");
+        assert!(matches!(&row[3], Expr::Value(value)
+            if matches!(&value.value, Value::MySqlText(text) if text.bytes().unwrap() == b"plain")));
+        assert!(matches!(&row[4], Expr::Value(value) if value.value == Value::Null));
+        assert!(matches!(&row[5], Expr::Value(value) if value.value == Value::Boolean(true)));
+        assert!(matches!(&row[6], Expr::Value(value) if value.value == Value::Boolean(false)));
+        assert!(matches!(row[7], Expr::BinaryOp { .. }));
+        assert!(matches!(&row[8], Expr::Value(value)
+            if matches!(&value.value, Value::MySqlText(text) if text.bytes().unwrap() == b"ab")));
+    }
+
     fn digest_facts() -> Facts {
         let mut facts = Facts::new("utf8mb4");
         facts.digest = Some(crate::tokenizer::MySqlDigestConfig {

@@ -518,12 +518,24 @@ impl<'a> MySqlRawTokens<'a> {
         })
     }
 
-    fn block(&self, index: usize) -> Option<&[OnceCell<MySqlSourceToken>]> {
+    fn block_ordinal(&self, index: usize) -> Option<usize> {
         let ordinal = index / MYSQL_TOKEN_BLOCK_SIZE;
         if self.retired.contains(&ordinal) {
             return None;
         }
-        let ordinal = if ordinal >= self.retired.end { ordinal - self.retired.len() } else { ordinal };
+        Some(if ordinal >= self.retired.end { ordinal - self.retired.len() } else { ordinal })
+    }
+
+    fn take_committed_number(&mut self, index: usize) -> Option<TokenWithSpan> {
+        let ordinal = self.block_ordinal(index)?;
+        let token = &mut self.blocks.get_mut().0.get_mut(ordinal)?
+            .slots[index % MYSQL_TOKEN_BLOCK_SIZE].get_mut()?.token;
+        let Token::Number(digits, long) = &mut token.token else { return None };
+        Some(TokenWithSpan::new(Token::Number(core::mem::take(digits), *long), token.span))
+    }
+
+    fn block(&self, index: usize) -> Option<&[OnceCell<MySqlSourceToken>]> {
+        let ordinal = self.block_ordinal(index)?;
         if let Some(block) = self.blocks.borrow().0.get(ordinal) {
             let slots = block.slots.as_ref() as *const [_];
             // SAFETY: only an exclusive token owner can retire a block.
@@ -7237,7 +7249,10 @@ impl<'a> Parser<'a> {
     }
 
     fn next_non_whitespace_index(&self) -> usize {
-        let mut index = self.index;
+        self.non_whitespace_index_from(self.index)
+    }
+
+    fn non_whitespace_index_from(&self, mut index: usize) -> usize {
         while self.tokens.get(index).is_some_and(|token| matches!(token.token, Token::Whitespace(_))) {
             index += 1;
         }
@@ -17355,6 +17370,14 @@ impl<'a> Parser<'a> {
         values
     }
 
+    fn reduce_mysql_null_literal(&self) {
+        if let Some(raw) = self.tokens.raw() {
+            if let Some(token) = raw.get(self.get_current_index()) {
+                raw.cursor.borrow_mut().reduce_canonical_null(token.source.range());
+            }
+        }
+    }
+
     /// Parse a literal value (numbers, strings, date/time, booleans)
     pub fn parse_value(&mut self) -> Result<ValueWithSpan, ParserError> {
         let next_token = self.next_token();
@@ -17377,13 +17400,7 @@ impl<'a> Parser<'a> {
                     // Fixed native state 819 default-reduces before another
                     // yylex demand. The same cursor owns any one original close
                     // demanded early by this shared grammar; no AST replay.
-                    if let Some(raw) = self.tokens.raw() {
-                        if let Some(token) = raw.get(self.index - 1) {
-                            raw.cursor
-                                .borrow_mut()
-                                .reduce_canonical_null(token.source.range());
-                        }
-                    }
+                    self.reduce_mysql_null_literal();
                     ok_value(Value::Null)
                 }
                 Keyword::NoKeyword if w.quote_style.is_some() => match w.quote_style {
@@ -26734,7 +26751,7 @@ impl<'a> Parser<'a> {
                         let capacity = content.capacity().saturating_mul(2);
                         self.reserve_mysql_values(&mut content, capacity)?;
                     }
-                    let cell = self.parse_mysql_values_cell()?;
+                    let cell = self.parse_mysql_values_cell(recycle.is_some())?;
                     content.push(cell);
                     if self.is_parse_comma_separated_end_with_trailing_commas(
                         self.options.trailing_commas, &Self::is_reserved_for_column_alias,
@@ -26769,15 +26786,15 @@ impl<'a> Parser<'a> {
         Ok(rows)
     }
 
-    fn parse_mysql_values_cell(&mut self) -> Result<Expr, ParserError> {
-        let first = &self.peek_token_ref().token;
-        let operator = match first {
+    fn parse_mysql_values_cell(&mut self, committed_values: bool) -> Result<Expr, ParserError> {
+        let first = self.next_non_whitespace_index();
+        let operator = match self.token_at(first).token {
             Token::Plus => Some(UnaryOperator::Plus),
             Token::Minus => Some(UnaryOperator::Minus),
             _ => None,
         };
-        let index = usize::from(operator.is_some());
-        let token = &self.peek_nth_token_ref(index).token;
+        let index = if operator.is_some() { self.non_whitespace_index_from(first + 1) } else { first };
+        let token = &self.token_at(index).token;
         let literal = if operator.is_some() {
             matches!(token, Token::Number(..))
         } else {
@@ -26786,25 +26803,48 @@ impl<'a> Parser<'a> {
                     && (word.keyword == Keyword::NULL || (self.dialect.supports_boolean_literals()
                         && matches!(word.keyword, Keyword::TRUE | Keyword::FALSE))))
         };
-        let default = index == 0 && matches!(token, Token::Word(word)
+        let default = operator.is_none() && matches!(token, Token::Word(word)
             if word.quote_style.is_none() && word.keyword == Keyword::DEFAULT);
-        if (literal || default)
-            && matches!(self.peek_nth_token_ref(index + 1).token, Token::Comma | Token::RParen)
+        if !(literal || default)
+            || !matches!(self.token_at(self.non_whitespace_index_from(index + 1)).token, Token::Comma | Token::RParen)
         {
-            let _depth = self.recursion_counter.try_decrease()?;
-            if let Some(op) = operator {
-                self.next_token();
-                let _operand_depth = self.recursion_counter.try_decrease()?;
-                return Ok(Expr::UnaryOp { op, expr: Box::new(Expr::Value(self.parse_value()?)) });
-            }
-            if default {
-                let token = self.next_token();
-                let Token::Word(word) = token.token else { unreachable!("checked DEFAULT token") };
-                return Ok(Expr::Identifier(word.to_ident(token.span)));
-            }
-            return self.parse_value().map(Expr::Value);
+            return self.parse_contextually_typed_expr();
         }
-        self.parse_contextually_typed_expr()
+
+        let _depth = self.recursion_counter.try_decrease()?;
+        let _operand_depth = operator.as_ref().map(|_| self.recursion_counter.try_decrease()).transpose()?;
+        // The separator completed the native literal. The caller cannot
+        // rewind into a direct INSERT row parsed outside speculation.
+        self.index = index + 1;
+        let taken = if committed_values {
+            match &mut self.tokens {
+                ParserTokenOwner::Raw(raw) => raw.take_committed_number(index),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let TokenWithSpan { token, span } = taken.unwrap_or_else(|| self.token_at(index).clone());
+        let value = match token {
+            Token::Number(digits, long) => Value::Number(Self::parse(digits, span.start)?, long),
+            Token::MySqlText(text) => Value::MySqlText(text),
+            Token::SingleQuotedString(text) => Value::SingleQuotedString(text),
+            Token::DoubleQuotedString(text) => Value::DoubleQuotedString(text),
+            Token::Word(word) if word.keyword == Keyword::DEFAULT => {
+                return Ok(Expr::Identifier(word.into_ident(span)));
+            }
+            Token::Word(word) if word.keyword == Keyword::NULL => {
+                self.reduce_mysql_null_literal();
+                Value::Null
+            }
+            Token::Word(word) => Value::Boolean(word.keyword == Keyword::TRUE),
+            _ => unreachable!("checked VALUES literal"),
+        };
+        let expr = Expr::Value(value.with_span(span));
+        Ok(match operator {
+            Some(op) => Expr::UnaryOp { op, expr: Box::new(expr) },
+            None => expr,
+        })
     }
 
     /// Parse a 'START TRANSACTION' statement

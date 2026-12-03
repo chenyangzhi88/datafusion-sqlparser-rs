@@ -919,6 +919,26 @@ struct State<'a> {
 }
 
 impl<'a> State<'a> {
+    fn simple_mysql_integer(&mut self) -> Result<Option<Token>, TokenizerError> {
+        let Some(raw) = self.raw.as_mut().filter(|raw| raw.ascii_units.is_some()) else {
+            return Ok(None);
+        };
+        let start = raw.offset;
+        let bytes = &raw.bytes()[start..];
+        let len = bytes.iter().take(256).take_while(|byte| byte.is_ascii_digit()).count();
+        if len == 0 || !matches!(bytes.get(len), Some(b',' | b')')) {
+            return Ok(None);
+        }
+        let location = raw.location;
+        raw.advance_ascii_run(len)
+            .and_then(|()| raw.admit_literal_bytes(len))
+            .map_err(|message| raw.token_error(message, location))?;
+        let digits = core::str::from_utf8(&raw.bytes()[start..start + len])
+            .expect("ASCII numeric token");
+        self.col += len as u64;
+        Ok(Some(Token::Number(digits.into(), false)))
+    }
+
     /// return the next character and advance the stream
     pub fn next(&mut self) -> Option<char> {
         if self.cancelled {
@@ -1489,6 +1509,14 @@ pub trait MySqlSourceAdapter {
     /// capacity. Returned guards must release their charge when the final owner
     /// drops; allocation/header charges are explicit, never just used length.
     fn admit(&self, capacity: usize) -> Result<SqlSourceAdmission, MySqlSourceError>;
+
+    /// Admit retained literal bytes. An adapter may provide a small slab
+    /// and return its available capacity to amortize consecutive literals.
+    fn admit_literal_bytes(
+        &self, minimum: usize, _preferred: usize,
+    ) -> Result<(SqlSourceAdmission, usize), MySqlSourceError> {
+        self.admit(minimum).map(|admission| (admission, minimum))
+    }
     /// Admits an original or transformed source allocation including its owner
     /// header and shared-reference counters. The default checks size overflow
     /// and delegates to [`Self::admit`] before allocation.
@@ -1516,6 +1544,7 @@ struct MySqlByteState<'a> {
     cpp_space: bool,
     allocations: Vec<SqlSourceAdmission>,
     allocations_admission: Option<SqlSourceAdmission>,
+    literal_bytes_remaining: usize,
     identifier_text: Option<MySqlText>,
     // Issued by the original comment FSM/native space units, never a rescan.
     empty_hint_comment: bool,
@@ -1674,9 +1703,25 @@ impl MySqlByteState<'_> {
             .len()
             .checked_add(introducer)
             .ok_or_else(|| self.failure("text domain allocation overflow".into()))?;
-        let admission = self.admit(bytes)?;
-        self.retain_admission(admission)
+        self.admit_literal_bytes(bytes)
     }
+
+    fn admit_literal_bytes(&mut self, bytes: usize) -> Result<(), String> {
+        self.check_error()?;
+        if bytes > self.literal_bytes_remaining {
+            let preferred = if self.bytes().len() >= 64 * 1024 { 1024 } else { bytes };
+            let (admission, capacity) = self.adapter.admit_literal_bytes(bytes, preferred.max(bytes))
+                .map_err(|error| self.failure(error))?;
+            if capacity < bytes {
+                return Err(self.failure("literal admission provided insufficient capacity".into()));
+            }
+            self.retain_admission(admission)?;
+            self.literal_bytes_remaining = capacity;
+        }
+        self.literal_bytes_remaining -= bytes;
+        Ok(())
+    }
+
     fn retain_admission(&mut self, admission: SqlSourceAdmission) -> Result<(), String> {
         self.check_error()?;
         if self.allocations.len() == self.allocations.capacity() {
@@ -1752,6 +1797,11 @@ impl MySqlByteState<'_> {
 
     fn advance_bytes(&mut self, bytes: usize) -> Result<(), String> {
         self.check_error()?;
+        if bytes == 1 && self.ascii_units.is_some()
+            && self.bytes().get(self.offset).is_some_and(|byte| byte.is_ascii() && *byte != b'\n')
+        {
+            return self.advance_ascii_run(1);
+        }
         let end = self
             .offset
             .checked_add(bytes)
@@ -3759,6 +3809,7 @@ impl<'a> MySqlTokenCursor<'a> {
                     cpp_space: false,
                     allocations: Vec::new(),
                     allocations_admission: None,
+                    literal_bytes_remaining: 0,
                     identifier_text: None,
                     empty_hint_comment: false,
                     digest_comment_barrier: false,
@@ -5373,6 +5424,13 @@ impl<'a> Tokenizer<'a> {
 
                     // Some dialects support underscore as number separator
                     // There can only be one at a time and it must be followed by another digit
+                    if ch.is_ascii_digit()
+                        && dialect_of!(self is MySqlDialect)
+                    {
+                        if let Some(token) = chars.simple_mysql_integer()? {
+                            return Ok(Some(token));
+                        }
+                    }
                     let is_number_separator = |ch: char, next_char: Option<char>| {
                         self.dialect.supports_numeric_literal_underscores()
                             && ch == '_'
