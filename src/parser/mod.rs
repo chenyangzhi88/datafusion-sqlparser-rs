@@ -489,6 +489,7 @@ enum ParserState {
     ColumnDefinition,
 }
 
+const MYSQL_INITIAL_TOKEN_BLOCK_SIZE: usize = 2;
 const MYSQL_TOKEN_BLOCK_SIZE: usize = 64;
 
 struct MySqlTokenBlock {
@@ -530,15 +531,29 @@ impl<'a> MySqlRawTokens<'a> {
             directory.0.reserve_exact(capacity - directory.0.len());
             directory.1 = Some(admission);
         }
-        let admission = cursor.admit(MYSQL_TOKEN_BLOCK_SIZE * core::mem::size_of::<OnceCell<MySqlSourceToken>>())?;
-        let mut slots = Vec::with_capacity(MYSQL_TOKEN_BLOCK_SIZE);
-        slots.resize_with(MYSQL_TOKEN_BLOCK_SIZE, OnceCell::new);
+        // Admit a small lookahead block at construction. Full streaming
+        // blocks are needed only when the lexer produces more tokens.
+        let size = if directory.0.is_empty() {
+            MYSQL_INITIAL_TOKEN_BLOCK_SIZE
+        } else {
+            MYSQL_TOKEN_BLOCK_SIZE
+        };
+        let admission = cursor.admit(size * core::mem::size_of::<OnceCell<MySqlSourceToken>>())?;
+        let mut slots = Vec::with_capacity(size);
+        slots.resize_with(size, OnceCell::new);
         directory.0.push_back(MySqlTokenBlock { slots: slots.into_boxed_slice(), admission });
         Ok(())
     }
 
+    fn block_position(index: usize) -> (usize, usize) {
+        match index.checked_sub(MYSQL_INITIAL_TOKEN_BLOCK_SIZE) {
+            Some(index) => (1 + index / MYSQL_TOKEN_BLOCK_SIZE, index % MYSQL_TOKEN_BLOCK_SIZE),
+            None => (0, index),
+        }
+    }
+
     fn block_ordinal(&self, index: usize) -> Option<usize> {
-        let ordinal = index / MYSQL_TOKEN_BLOCK_SIZE;
+        let (ordinal, _) = Self::block_position(index);
         if self.retired.contains(&ordinal) {
             return None;
         }
@@ -548,7 +563,7 @@ impl<'a> MySqlRawTokens<'a> {
     fn take_committed_number(&mut self, index: usize) -> Option<TokenWithSpan> {
         let ordinal = self.block_ordinal(index)?;
         let token = &mut self.blocks.get_mut().0.get_mut(ordinal)?
-            .slots[index % MYSQL_TOKEN_BLOCK_SIZE].get_mut()?.token;
+            .slots[Self::block_position(index).1].get_mut()?.token;
         let Token::Number(digits, long) = &mut token.token else { return None };
         Some(TokenWithSpan::new(Token::Number(core::mem::take(digits), *long), token.span))
     }
@@ -575,8 +590,9 @@ impl<'a> MySqlRawTokens<'a> {
     fn release_values_prefix(&mut self, start: usize, before: usize) {
         // Keep the statement header and the current grammar lookbehind. A
         // retired cell can be reused only through this exclusive borrow.
-        let first = start.div_ceil(MYSQL_TOKEN_BLOCK_SIZE);
-        let end = before / MYSQL_TOKEN_BLOCK_SIZE;
+        // The small initial block stays pinned with the statement header.
+        let first = 1 + start.saturating_sub(MYSQL_INITIAL_TOKEN_BLOCK_SIZE).div_ceil(MYSQL_TOKEN_BLOCK_SIZE);
+        let end = Self::block_position(before).0;
         if end <= first {
             return;
         }
@@ -601,7 +617,7 @@ impl<'a> MySqlRawTokens<'a> {
                 Ok(Some(token)) => {
                     let filled = self.filled.get();
                     let block = self.block(filled)?;
-                    if block[filled % MYSQL_TOKEN_BLOCK_SIZE]
+                    if block[Self::block_position(filled).1]
                         .set(token)
                         .is_err()
                     {
@@ -621,7 +637,7 @@ impl<'a> MySqlRawTokens<'a> {
         if index >= self.filled.get() {
             return None;
         }
-        self.block(index)?[index % MYSQL_TOKEN_BLOCK_SIZE].get()
+        self.block(index)?[Self::block_position(index).1].get()
     }
     fn admissions(
         &self,

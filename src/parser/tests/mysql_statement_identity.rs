@@ -2682,6 +2682,7 @@ mod mysql_byte_source {
             .err()
             .unwrap();
         assert!(error.to_string().contains("budget"));
+        assert!(facts.units.load(Ordering::SeqCst) > 1024, "numeric scanning reached the growth limit");
         drop(owner);
         assert_eq!(facts.live.load(Ordering::SeqCst), 0);
         facts.limit = usize::MAX;
