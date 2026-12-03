@@ -488,25 +488,13 @@ enum ParserState {
 const MYSQL_TOKEN_BLOCK_SIZE: usize = 64;
 
 struct MySqlTokenBlock {
-    slots: [OnceCell<MySqlSourceToken>; MYSQL_TOKEN_BLOCK_SIZE],
-    next: [OnceCell<Box<MySqlTokenBlock>>; 2],
+    slots: Box<[OnceCell<MySqlSourceToken>]>,
     admission: SqlSourceAdmission,
 }
 
-impl MySqlTokenBlock {
-    fn new(admission: SqlSourceAdmission) -> Self {
-        Self {
-            slots: core::array::from_fn(|_| OnceCell::new()),
-            next: core::array::from_fn(|_| OnceCell::new()),
-            admission,
-        }
-    }
-}
-
-/// Stable addresses for already published borrowed tokens. Filling an actual
-/// lookahead allocates only its next fixed block, never reallocates old slots.
+/// The directory can grow without relocating published token cells.
 struct MySqlRawTokens<'a> {
-    first: Box<MySqlTokenBlock>,
+    blocks: RefCell<(Vec<MySqlTokenBlock>, Option<SqlSourceAdmission>)>,
     cursor: RefCell<MySqlTokenCursor<'a>>,
     filled: Cell<usize>,
     eof: Cell<bool>,
@@ -515,40 +503,50 @@ struct MySqlRawTokens<'a> {
 
 impl<'a> MySqlRawTokens<'a> {
     fn new(cursor: MySqlTokenCursor<'a>) -> Result<Self, TokenizerError> {
-        let admission = cursor.admit(core::mem::size_of::<MySqlTokenBlock>())?;
         Ok(Self {
-            first: Box::new(MySqlTokenBlock::new(admission)),
+            blocks: RefCell::new((Vec::new(), None)),
             cursor: RefCell::new(cursor),
             filled: Cell::new(0),
             eof: Cell::new(false),
             error: OnceCell::new(),
         })
     }
-    fn block(&self, index: usize) -> Option<&MySqlTokenBlock> {
-        let mut block = self.first.as_ref();
-        let key = (index / MYSQL_TOKEN_BLOCK_SIZE).checked_add(1)?;
-        let highest = usize::BITS - 1 - key.leading_zeros();
-        // Same stable physical blocks, indexed by ordinal's binary path.
-        // No pointer directory/cache; lookup and Drop have bounded tree depth.
-        for shift in (0..highest).rev() {
-            let next = &block.next[(key >> shift) & 1];
-            if next.get().is_none() {
-                let admission = match self
-                    .cursor
-                    .borrow()
-                    .admit(core::mem::size_of::<MySqlTokenBlock>())
-                {
-                    Ok(value) => value,
-                    Err(error) => {
-                        let _ = self.error.set(error.into());
-                        return None;
-                    }
-                };
-                let _ = next.set(Box::new(MySqlTokenBlock::new(admission)));
-            }
-            block = next.get()?.as_ref();
+
+    fn block(&self, index: usize) -> Option<&[OnceCell<MySqlSourceToken>]> {
+        let ordinal = index / MYSQL_TOKEN_BLOCK_SIZE;
+        if let Some(block) = self.blocks.borrow().0.get(ordinal) {
+            let slots = block.slots.as_ref() as *const [_];
+            // SAFETY: the directory never removes or replaces a boxed block.
+            return Some(unsafe { &*slots });
         }
-        Some(block)
+        let mut directory = self.blocks.borrow_mut();
+        if ordinal == directory.0.len() {
+            let mut add = || -> Result<_, TokenizerError> {
+                let cursor = self.cursor.borrow_mut();
+                if directory.0.len() == directory.0.capacity() {
+                    let capacity = directory.0.capacity().max(4).saturating_mul(2);
+                    let admission = cursor.admit(capacity.saturating_mul(core::mem::size_of::<MySqlTokenBlock>()))?;
+                    let additional = capacity - directory.0.len();
+                    directory.0.reserve_exact(additional);
+                    directory.1 = Some(admission);
+                }
+                let admission = cursor.admit(MYSQL_TOKEN_BLOCK_SIZE * core::mem::size_of::<OnceCell<MySqlSourceToken>>())?;
+                let mut slots = Vec::with_capacity(MYSQL_TOKEN_BLOCK_SIZE);
+                slots.resize_with(MYSQL_TOKEN_BLOCK_SIZE, OnceCell::new);
+                Ok(MySqlTokenBlock { slots: slots.into_boxed_slice(), admission })
+            };
+            match add() {
+                Ok(block) => directory.0.push(block),
+                Err(error) => {
+                    let _ = self.error.set(error.into());
+                    return None;
+                }
+            }
+        }
+        let slots = directory.0.get(ordinal)?.slots.as_ref() as *const [_];
+        // SAFETY: the directory only appends. The block's boxed cells stay
+        // at fixed addresses, and their contents are initialized once.
+        Some(unsafe { &*slots })
     }
     fn get(&self, index: usize) -> Option<&MySqlSourceToken> {
         while self.filled.get() <= index && !self.eof.get() && self.error.get().is_none() {
@@ -557,7 +555,7 @@ impl<'a> MySqlRawTokens<'a> {
                 Ok(Some(token)) => {
                     let filled = self.filled.get();
                     let block = self.block(filled)?;
-                    if block.slots[filled % MYSQL_TOKEN_BLOCK_SIZE]
+                    if block[filled % MYSQL_TOKEN_BLOCK_SIZE]
                         .set(token)
                         .is_err()
                     {
@@ -577,29 +575,14 @@ impl<'a> MySqlRawTokens<'a> {
         if index >= self.filled.get() {
             return None;
         }
-        self.block(index)?.slots[index % MYSQL_TOKEN_BLOCK_SIZE].get()
+        self.block(index)?[index % MYSQL_TOKEN_BLOCK_SIZE].get()
     }
     fn admissions(
         &self,
         extra: usize,
     ) -> Result<(Vec<SqlSourceAdmission>, SqlSourceAdmission), TokenizerError> {
-        fn count(block: &MySqlTokenBlock) -> usize {
-            1 + block
-                .next
-                .iter()
-                .filter_map(OnceCell::get)
-                .map(|next| count(next))
-                .sum::<usize>()
-        }
-        fn collect(block: &MySqlTokenBlock, result: &mut Vec<SqlSourceAdmission>) {
-            result.push(block.admission.clone());
-            for next in &block.next {
-                if let Some(next) = next.get() {
-                    collect(next, result);
-                }
-            }
-        }
-        let capacity = count(&self.first)
+        let directory = self.blocks.borrow();
+        let capacity = directory.0.len()
             .checked_add(extra)
             .and_then(|count| count.checked_mul(core::mem::size_of::<SqlSourceAdmission>()))
             .ok_or_else(|| TokenizerError {
@@ -609,7 +592,7 @@ impl<'a> MySqlRawTokens<'a> {
             })?;
         let admission = self.cursor.borrow().admit(capacity)?;
         let mut result = Vec::with_capacity(capacity / core::mem::size_of::<SqlSourceAdmission>());
-        collect(&self.first, &mut result);
+        result.extend(directory.0.iter().map(|block| block.admission.clone()));
         Ok((result, admission))
     }
 }
@@ -26631,7 +26614,10 @@ impl<'a> Parser<'a> {
     ) -> Result<Values, ParserError> {
         let mut explicit_row = false;
 
-        let rows = self.parse_comma_separated(|parser| {
+        let rows = if dialect_of!(self is MySqlDialect) && self.tokens.raw().is_some() {
+            self.parse_mysql_values_rows(allow_empty, &mut explicit_row)?
+        } else {
+            self.parse_comma_separated(|parser| {
             if parser.parse_keyword(Keyword::ROW) {
                 explicit_row = true;
             }
@@ -26644,12 +26630,116 @@ impl<'a> Parser<'a> {
                 },
                 closing_token: parser.expect_token(&Token::RParen)?.into(),
             })
-        })?;
+        })?
+        };
         Ok(Values {
             explicit_row,
             rows,
             value_keyword,
         })
+    }
+
+    fn reserve_mysql_values<T>(&self, values: &mut Vec<T>, capacity: usize) -> Result<(), ParserError> {
+        if capacity > values.capacity() {
+            let additional = capacity - values.capacity();
+            let bytes = additional.checked_mul(core::mem::size_of::<T>())
+                .ok_or_else(|| ParserError::ParserError("VALUES allocation size overflow".into()))?;
+            self.tokens.raw().expect("native VALUES cursor").cursor.borrow_mut().admit_retained(bytes)?;
+            values.reserve_exact(capacity - values.len());
+        }
+        Ok(())
+    }
+
+    fn parse_mysql_values_rows(
+        &mut self,
+        allow_empty: bool,
+        explicit_row: &mut bool,
+    ) -> Result<Vec<Parens<Vec<Expr>>>, ParserError> {
+        let raw = self.tokens.raw().expect("native VALUES cursor");
+        let start = raw.cursor.borrow().consumed();
+        let mut rows = Vec::new();
+        let mut row_width: usize = 0;
+        loop {
+            self.check_cancelled()?;
+            *explicit_row |= self.parse_keyword(Keyword::ROW);
+            let opening_token = self.expect_token(&Token::LParen)?.into();
+            let mut content = Vec::new();
+            if !allow_empty || self.peek_token_ref().token != Token::RParen {
+                self.reserve_mysql_values(&mut content, row_width.max(4))?;
+                loop {
+                    self.check_cancelled()?;
+                    if content.len() == content.capacity() {
+                        let capacity = content.capacity().saturating_mul(2);
+                        self.reserve_mysql_values(&mut content, capacity)?;
+                    }
+                    let cell = self.parse_mysql_values_cell()?;
+                    content.push(cell);
+                    if self.is_parse_comma_separated_end_with_trailing_commas(
+                        self.options.trailing_commas, &Self::is_reserved_for_column_alias,
+                    ) {
+                        break;
+                    }
+                }
+            }
+            let closing_token = self.expect_token(&Token::RParen)?.into();
+            if rows.is_empty() {
+                row_width = content.len();
+                let cursor = self.tokens.raw().expect("native VALUES cursor").cursor.borrow();
+                let consumed = cursor.consumed();
+                let bytes = cursor.source().range().len().saturating_sub(consumed);
+                let estimate = (bytes / consumed.saturating_sub(start).max(1)).saturating_add(1);
+                drop(cursor);
+                self.reserve_mysql_values(&mut rows, estimate.clamp(1, 4096))?;
+            } else if rows.len() == rows.capacity() {
+                let capacity = rows.capacity().saturating_mul(2);
+                self.reserve_mysql_values(&mut rows, capacity)?;
+            }
+            rows.push(Parens { opening_token, content, closing_token });
+            if self.is_parse_comma_separated_end_with_trailing_commas(
+                self.options.trailing_commas, &Self::is_reserved_for_column_alias,
+            ) {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+
+    fn parse_mysql_values_cell(&mut self) -> Result<Expr, ParserError> {
+        let first = &self.peek_token_ref().token;
+        let operator = match first {
+            Token::Plus => Some(UnaryOperator::Plus),
+            Token::Minus => Some(UnaryOperator::Minus),
+            _ => None,
+        };
+        let index = usize::from(operator.is_some());
+        let token = &self.peek_nth_token_ref(index).token;
+        let literal = if operator.is_some() {
+            matches!(token, Token::Number(..))
+        } else {
+            matches!(token, Token::Number(..) | Token::MySqlText(_) | Token::SingleQuotedString(_) | Token::DoubleQuotedString(_))
+                || matches!(token, Token::Word(word) if word.quote_style.is_none()
+                    && (word.keyword == Keyword::NULL || (self.dialect.supports_boolean_literals()
+                        && matches!(word.keyword, Keyword::TRUE | Keyword::FALSE))))
+        };
+        let default = index == 0 && matches!(token, Token::Word(word)
+            if word.quote_style.is_none() && word.keyword == Keyword::DEFAULT);
+        if (literal || default)
+            && matches!(self.peek_nth_token_ref(index + 1).token, Token::Comma | Token::RParen)
+        {
+            let _depth = self.recursion_counter.try_decrease()?;
+            if let Some(op) = operator {
+                self.next_token();
+                let _operand_depth = self.recursion_counter.try_decrease()?;
+                return Ok(Expr::UnaryOp { op, expr: Box::new(Expr::Value(self.parse_value()?)) });
+            }
+            if default {
+                let token = self.next_token();
+                let Token::Word(word) = token.token else { unreachable!("checked DEFAULT token") };
+                return Ok(Expr::Identifier(word.to_ident(token.span)));
+            }
+            return self.parse_value().map(Expr::Value);
+        }
+        self.parse_contextually_typed_expr()
     }
 
     /// Parse a 'START TRANSACTION' statement

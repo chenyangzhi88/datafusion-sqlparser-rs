@@ -1424,6 +1424,10 @@ pub trait MySqlSourceAdapter {
     /// Implementations may batch bounded facts internally but must not latch a
     /// future unit's error before it is demanded or prelex a later-mode tail.
     fn lexical_unit(&self, input: &[u8]) -> Result<MySqlLexicalUnit, MySqlSourceError>;
+    /// Immutable single-byte lexical facts when the selected native charset supplies them.
+    fn ascii_lexical_units(&self) -> Option<&[MySqlLexicalUnit; 128]> { None }
+    /// Poll the same adapter controls while using cached lexical facts.
+    fn check_ascii_control(&self) -> Result<(), MySqlSourceError> { Ok(()) }
     /// The native IDENT_sys / TEXT_STRING_sys role conversion, not lossy UTF8.
     fn system_identifier(
         &self,
@@ -1500,6 +1504,7 @@ pub trait MySqlSourceAdapter {
 struct MySqlByteState<'a> {
     source: SqlSourceOccurrence,
     adapter: &'a dyn MySqlSourceAdapter,
+    ascii_units: Option<&'a [MySqlLexicalUnit; 128]>,
     offset: usize,
     peeked_ascii: Option<char>,
     in_version_comment: bool,
@@ -1709,6 +1714,12 @@ impl MySqlByteState<'_> {
         let Some(input) = self.bytes().get(offset..).filter(|input| !input.is_empty()) else {
             return Ok(None);
         };
+        if let Some(unit) = self.ascii_units.and_then(|units| units.get(usize::from(input[0]))) {
+            if work == 1 || work.is_multiple_of(1024) {
+                self.adapter.check_ascii_control().map_err(|error| self.failure(error))?;
+            }
+            return Ok(Some(*unit));
+        }
         let unit = self
             .adapter
             .lexical_unit(input)
@@ -3717,6 +3728,7 @@ impl<'a> MySqlTokenCursor<'a> {
                 raw: Some(MySqlByteState {
                     source,
                     adapter,
+                    ascii_units: adapter.ascii_lexical_units(),
                     offset: 0,
                     peeked_ascii: None,
                     in_version_comment: false,

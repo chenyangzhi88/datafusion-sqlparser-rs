@@ -2263,6 +2263,29 @@ mod mysql_byte_source {
     }
 
     #[test]
+    fn native_values_cells_keep_grammar_spans_and_expression_fallback() {
+        let facts = Facts::new("utf8mb4");
+        let statement = parsed(
+            b"INSERT INTO t VALUES (1,-2,DEFAULT,'a',NULL),(3+4,+5,TRUE,'x' 'y',FALSE)",
+            &facts, false, false,
+        );
+        let Statement::Insert(insert) = &statement.statement else { panic!("INSERT") };
+        let crate::ast::SetExpr::Values(values) = insert.source.as_ref().unwrap().body.as_ref()
+            else { panic!("VALUES") };
+        assert_eq!(values.rows.len(), 2);
+        assert_eq!(values.rows[0].content.len(), 5);
+        assert_eq!(values.rows[1].content.len(), 5);
+        assert!(matches!(&values.rows[0].content[0], Expr::Value(value)
+            if matches!(value.value, Value::Number(..)) && value.span.start.column == 23));
+        assert!(matches!(&values.rows[0].content[1], Expr::UnaryOp { op: crate::ast::UnaryOperator::Minus, .. }));
+        assert!(matches!(&values.rows[0].content[2], Expr::Identifier(ident) if ident.value == "DEFAULT"));
+        assert!(matches!(&values.rows[0].content[4], Expr::Value(value) if value.value == Value::Null));
+        assert!(matches!(&values.rows[1].content[0], Expr::BinaryOp { .. }));
+        assert!(matches!(&values.rows[1].content[3], Expr::Value(value) if
+            matches!(&value.value, Value::MySqlText(text) if text.segments().len() == 2)));
+    }
+
+    #[test]
     fn native_enum_binary_reductions_keep_one_source_without_expression_proof() {
         use crate::tokenizer::MySqlHexLiteralKind;
         let facts = Facts::new("latin1");
