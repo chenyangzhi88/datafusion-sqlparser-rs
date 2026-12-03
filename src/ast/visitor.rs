@@ -19,7 +19,7 @@
 
 use crate::ast::{
     DataType, Expr, MySqlText, ObjectName, OptimizerHintStyle, Query, Select, Statement,
-    TableFactor, ValueWithSpan,
+    TableFactor, ValueWithSpan, Values,
 };
 use core::ops::ControlFlow;
 
@@ -338,6 +338,11 @@ pub trait Visitor {
         ControlFlow::Continue(())
     }
 
+    /// Whether to descend into the rows of this VALUES clause.
+    fn should_visit_values_rows(&mut self, _values: &Values) -> bool {
+        true
+    }
+
     /// Invoked for any queries that appear in the AST before visiting children
     fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
         ControlFlow::Continue(())
@@ -628,6 +633,7 @@ macro_rules! define_dyn_visitor {
     (
         $dyn_trait:ident, $adapter:ident, $bridge:ident, $typed_trait:ident;
         $( $flag:ident => $flag_method:ident ),+;
+        $( select $selector:ident($node:ident: $node_type:ty); )*
         $( fn $hook:ident($( $arg:ident: $arg_type:ty ),+); )+
     ) => {
         #[doc(hidden)]
@@ -638,6 +644,12 @@ macro_rules! define_dyn_visitor {
                 }
             )+
 
+            $(
+                fn $selector(&mut self, $node: $node_type) -> bool {
+                    let _ = $node;
+                    true
+                }
+            )*
             $(
                 fn $hook(&mut self, $( $arg: $arg_type ),+) -> bool {
                     $( let _ = $arg; )+
@@ -669,6 +681,11 @@ macro_rules! define_dyn_visitor {
             )+
 
             $(
+                fn $selector(&mut self, $node: $node_type) -> bool {
+                    self.visitor.$selector($node)
+                }
+            )*
+            $(
                 fn $hook(&mut self, $( $arg: $arg_type ),+) -> bool {
                     match self.visitor.$hook($( $arg ),+) {
                         ControlFlow::Continue(()) => true,
@@ -688,6 +705,11 @@ macro_rules! define_dyn_visitor {
             $( const $flag: bool = $flag; )+
 
             $(
+                fn $selector(&mut self, $node: $node_type) -> bool {
+                    self.0.$selector($node)
+                }
+            )*
+            $(
                 fn $hook(&mut self, $( $arg: $arg_type ),+) -> ControlFlow<()> {
                     if self.0.$hook($( $arg ),+) {
                         ControlFlow::Continue(())
@@ -704,6 +726,7 @@ define_dyn_visitor! {
     DynVisitor, DynVisitorAdapter, TypedVisitor, Visitor;
     VISIT_ALLOCATIONS => visits_allocations,
     VISIT_CLONE_ALLOCATIONS => visits_clone_allocations;
+    select should_visit_values_rows(values: &Values);
     fn visit_allocation(bytes: Option<usize>, shared: bool);
     fn pre_visit_query(query: &Query);
     fn post_visit_query(query: &Query);

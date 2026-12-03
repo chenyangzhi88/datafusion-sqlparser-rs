@@ -508,14 +508,33 @@ struct MySqlRawTokens<'a> {
 
 impl<'a> MySqlRawTokens<'a> {
     fn new(cursor: MySqlTokenCursor<'a>) -> Result<Self, TokenizerError> {
+        let mut blocks = (VecDeque::new(), None);
+        Self::append_block(&cursor, &mut blocks)?;
         Ok(Self {
-            blocks: RefCell::new((VecDeque::new(), None)),
+            blocks: RefCell::new(blocks),
             retired: 0..0,
             cursor: RefCell::new(cursor),
             filled: Cell::new(0),
             eof: Cell::new(false),
             error: OnceCell::new(),
         })
+    }
+
+    fn append_block(
+        cursor: &MySqlTokenCursor<'a>,
+        directory: &mut (VecDeque<MySqlTokenBlock>, Option<SqlSourceAdmission>),
+    ) -> Result<(), TokenizerError> {
+        if directory.0.len() == directory.0.capacity() {
+            let capacity = directory.0.capacity().max(4).saturating_mul(2);
+            let admission = cursor.admit(capacity.saturating_mul(core::mem::size_of::<MySqlTokenBlock>()))?;
+            directory.0.reserve_exact(capacity - directory.0.len());
+            directory.1 = Some(admission);
+        }
+        let admission = cursor.admit(MYSQL_TOKEN_BLOCK_SIZE * core::mem::size_of::<OnceCell<MySqlSourceToken>>())?;
+        let mut slots = Vec::with_capacity(MYSQL_TOKEN_BLOCK_SIZE);
+        slots.resize_with(MYSQL_TOKEN_BLOCK_SIZE, OnceCell::new);
+        directory.0.push_back(MySqlTokenBlock { slots: slots.into_boxed_slice(), admission });
+        Ok(())
     }
 
     fn block_ordinal(&self, index: usize) -> Option<usize> {
@@ -543,26 +562,9 @@ impl<'a> MySqlRawTokens<'a> {
         }
         let mut directory = self.blocks.borrow_mut();
         if ordinal == directory.0.len() {
-            let mut add = || -> Result<_, TokenizerError> {
-                let cursor = self.cursor.borrow_mut();
-                if directory.0.len() == directory.0.capacity() {
-                    let capacity = directory.0.capacity().max(4).saturating_mul(2);
-                    let admission = cursor.admit(capacity.saturating_mul(core::mem::size_of::<MySqlTokenBlock>()))?;
-                    let additional = capacity - directory.0.len();
-                    directory.0.reserve_exact(additional);
-                    directory.1 = Some(admission);
-                }
-                let admission = cursor.admit(MYSQL_TOKEN_BLOCK_SIZE * core::mem::size_of::<OnceCell<MySqlSourceToken>>())?;
-                let mut slots = Vec::with_capacity(MYSQL_TOKEN_BLOCK_SIZE);
-                slots.resize_with(MYSQL_TOKEN_BLOCK_SIZE, OnceCell::new);
-                Ok(MySqlTokenBlock { slots: slots.into_boxed_slice(), admission })
-            };
-            match add() {
-                Ok(block) => directory.0.push_back(block),
-                Err(error) => {
-                    let _ = self.error.set(error.into());
-                    return None;
-                }
+            if let Err(error) = Self::append_block(&self.cursor.borrow(), &mut directory) {
+                let _ = self.error.set(error.into());
+                return None;
             }
         }
         let slots = directory.0.get(ordinal)?.slots.as_ref() as *const [_];

@@ -3919,7 +3919,7 @@ impl fmt::Display for Top {
 
 #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+#[cfg_attr(feature = "visitor", derive(VisitMut))]
 /// An explicit `VALUES` clause and its rows.
 pub struct Values {
     /// Was there an explicit `ROW` keyword (MySQL)?
@@ -3930,6 +3930,13 @@ pub struct Values {
     pub value_keyword: bool,
     /// The list of rows, each row is a list of expressions.
     pub rows: Vec<Parens<Vec<Expr>>>,
+}
+
+#[cfg(feature = "visitor")]
+impl crate::ast::Visit for Values {
+    fn visit_dyn(&self, visitor: &mut dyn crate::ast::visitor::DynVisitor) -> bool {
+        !visitor.should_visit_values_rows(self) || crate::ast::Visit::visit_dyn(&self.rows, visitor)
+    }
 }
 
 impl fmt::Display for Values {

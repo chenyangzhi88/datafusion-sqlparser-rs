@@ -2456,6 +2456,8 @@ mod mysql_byte_source {
             .unwrap()
             .to_string()
             .contains("budget"));
+        assert_eq!(facts.units.load(Ordering::SeqCst), 0, "admission precedes lexing");
+        assert_eq!(facts.live.load(Ordering::SeqCst), 1, "failed admission keeps only the owner");
         facts.limit = usize::MAX;
         facts.minimum = 2;
         assert!(Parser::new(&MySqlDialect {})
