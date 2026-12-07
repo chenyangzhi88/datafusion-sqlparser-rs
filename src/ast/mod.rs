@@ -13756,6 +13756,9 @@ impl core::hash::Hash for OptimizerHintStyle {
 #[cfg(feature = "visitor")]
 impl Visit for OptimizerHintStyle {
     fn visit_dyn(&self, visitor: &mut dyn DynVisitor) -> bool {
+        if !visitor.pre_visit_optimizer_hint(self) {
+            return false;
+        }
         if !visitor.visits_allocations() {
             return true;
         }
@@ -13823,6 +13826,9 @@ impl Visit for OptimizerHintStyle {
 #[cfg(feature = "visitor")]
 impl VisitMut for OptimizerHintStyle {
     fn visit_dyn(&mut self, visitor: &mut dyn DynVisitorMut) -> bool {
+        if !visitor.pre_visit_optimizer_hint(self) {
+            return false;
+        }
         if visitor.visits_storage_metadata() {
             if !visitor.visit_optimizer_hint_storage(self) {
                 return false;

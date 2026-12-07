@@ -18,8 +18,8 @@
 //! Recursive visitors for ast Nodes. See [`Visitor`] for more details.
 
 use crate::ast::{
-    DataType, Expr, MySqlText, ObjectName, OptimizerHintStyle, Query, Select, Statement,
-    TableFactor, ValueWithSpan, Values,
+    AttachedToken, CreateTable, DataType, Expr, MySqlAlterTableComment, MySqlText, ObjectName,
+    OptimizerHintStyle, Query, Select, Statement, TableFactor, ValueWithSpan, Values,
 };
 use core::ops::ControlFlow;
 
@@ -334,7 +334,11 @@ pub trait Visitor {
     /// Shared storage is reported separately so deep-copy admission can borrow
     /// the original owner instead of charging another copy. The default hook
     /// does nothing and changes no semantic visitation or evaluation order.
-    fn visit_allocation(&mut self, _bytes: Option<usize>, _shared: bool) -> ControlFlow<Self::Break> {
+    fn visit_allocation(
+        &mut self,
+        _bytes: Option<usize>,
+        _shared: bool,
+    ) -> ControlFlow<Self::Break> {
         ControlFlow::Continue(())
     }
 
@@ -410,6 +414,42 @@ pub trait Visitor {
 
     /// Invoked for any Value that appear in the AST after visiting children
     fn post_visit_value(&mut self, _value: &ValueWithSpan) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for OptimizerHintStyle traversal.
+    fn pre_visit_optimizer_hint(&mut self, _hint: &OptimizerHintStyle) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for CreateTable traversal.
+    fn pre_visit_create_table(&mut self, _table: &CreateTable) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for MySqlAlterTableComment traversal.
+    fn pre_visit_mysql_table_comment(
+        &mut self,
+        _comment: &MySqlAlterTableComment,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for AttachedToken traversal.
+    fn pre_visit_mysql_table_comment_token(
+        &mut self,
+        _token: &AttachedToken,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for AttachedToken traversal.
+    fn post_visit_mysql_table_comment_token(
+        &mut self,
+        _token: &AttachedToken,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for MySqlAlterTableComment traversal.
+    fn post_visit_mysql_table_comment(
+        &mut self,
+        _comment: &MySqlAlterTableComment,
+    ) -> ControlFlow<Self::Break> {
         ControlFlow::Continue(())
     }
     /// Native text roles are visible without rendering/decoding their bytes.
@@ -528,7 +568,6 @@ pub trait VisitorMut {
         ControlFlow::Continue(())
     }
 
-
     /// Invoked for any queries that appear in the AST before visiting children
     fn pre_visit_query(&mut self, _query: &mut Query) -> ControlFlow<Self::Break> {
         ControlFlow::Continue(())
@@ -602,6 +641,45 @@ pub trait VisitorMut {
 
     /// Invoked for any statements that appear in the AST after visiting children
     fn post_visit_value(&mut self, _value: &mut ValueWithSpan) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for OptimizerHintStyle traversal.
+    fn pre_visit_optimizer_hint(
+        &mut self,
+        _hint: &mut OptimizerHintStyle,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for CreateTable traversal.
+    fn pre_visit_create_table(&mut self, _table: &mut CreateTable) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for MySqlAlterTableComment traversal.
+    fn pre_visit_mysql_table_comment(
+        &mut self,
+        _comment: &mut MySqlAlterTableComment,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for AttachedToken traversal.
+    fn pre_visit_mysql_table_comment_token(
+        &mut self,
+        _token: &mut AttachedToken,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for AttachedToken traversal.
+    fn post_visit_mysql_table_comment_token(
+        &mut self,
+        _token: &mut AttachedToken,
+    ) -> ControlFlow<Self::Break> {
+        ControlFlow::Continue(())
+    }
+    /// Hook for MySqlAlterTableComment traversal.
+    fn post_visit_mysql_table_comment(
+        &mut self,
+        _comment: &mut MySqlAlterTableComment,
+    ) -> ControlFlow<Self::Break> {
         ControlFlow::Continue(())
     }
     /// Invoked before a mutable native text node. Mutation does not bypass its
@@ -742,6 +820,12 @@ define_dyn_visitor! {
     fn post_visit_statement(statement: &Statement);
     fn pre_visit_value(value: &ValueWithSpan);
     fn post_visit_value(value: &ValueWithSpan);
+    fn pre_visit_optimizer_hint(hint: &OptimizerHintStyle);
+    fn pre_visit_create_table(table: &CreateTable);
+    fn pre_visit_mysql_table_comment(comment: &MySqlAlterTableComment);
+    fn pre_visit_mysql_table_comment_token(token: &AttachedToken);
+    fn post_visit_mysql_table_comment_token(token: &AttachedToken);
+    fn post_visit_mysql_table_comment(comment: &MySqlAlterTableComment);
     fn pre_visit_mysql_text(text: &MySqlText);
     fn post_visit_mysql_text(text: &MySqlText);
     fn pre_visit_data_type(data_type: &DataType);
@@ -766,6 +850,12 @@ define_dyn_visitor! {
     fn post_visit_statement(statement: &mut Statement);
     fn pre_visit_value(value: &mut ValueWithSpan);
     fn post_visit_value(value: &mut ValueWithSpan);
+    fn pre_visit_optimizer_hint(hint: &mut OptimizerHintStyle);
+    fn pre_visit_create_table(table: &mut CreateTable);
+    fn pre_visit_mysql_table_comment(comment: &mut MySqlAlterTableComment);
+    fn pre_visit_mysql_table_comment_token(token: &mut AttachedToken);
+    fn post_visit_mysql_table_comment_token(token: &mut AttachedToken);
+    fn post_visit_mysql_table_comment(comment: &mut MySqlAlterTableComment);
     fn pre_visit_mysql_text(text: &mut MySqlText);
     fn post_visit_mysql_text(text: &mut MySqlText);
     fn pre_visit_data_type(data_type: &mut DataType);

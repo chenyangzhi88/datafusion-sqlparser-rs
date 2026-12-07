@@ -4196,6 +4196,9 @@ impl CreateTable {
 impl crate::ast::Visit for CreateTable {
     #[cfg_attr(feature = "recursive-protection", recursive::recursive)]
     fn visit_dyn(&self, visitor: &mut dyn crate::ast::DynVisitor) -> bool {
+        if !visitor.pre_visit_create_table(self) {
+            return false;
+        }
         if visitor.visits_allocations() {
             use crate::ast::visitor::visit_vec_allocation;
 
@@ -4328,6 +4331,9 @@ impl crate::ast::Visit for CreateTable {
 impl crate::ast::VisitMut for CreateTable {
     #[cfg_attr(feature = "recursive-protection", recursive::recursive)]
     fn visit_dyn(&mut self, visitor: &mut dyn crate::ast::DynVisitorMut) -> bool {
+        if !visitor.pre_visit_create_table(self) {
+            return false;
+        }
         if !(self.or_replace.visit_dyn(visitor)
             && self.temporary.visit_dyn(visitor)
             && self.external.visit_dyn(visitor)
@@ -6264,12 +6270,14 @@ pub enum AlterTableType {
 #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+#[cfg_attr(feature = "visitor", visit(with = "visit_mysql_table_comment"))]
 pub struct MySqlAlterTableComment {
     /// Decoded comment text without surrounding string delimiters.
     pub value: ValueWithSpan,
     /// Source token for `COMMENT`.
     pub comment_token: AttachedToken,
     /// Source token containing the comment string literal.
+    #[cfg_attr(feature = "visitor", visit(with = "visit_mysql_table_comment_token"))]
     pub value_token: AttachedToken,
 }
 
