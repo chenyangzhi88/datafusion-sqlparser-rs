@@ -20447,7 +20447,7 @@ impl<'a> Parser<'a> {
                     for_clause = Some(parsed_for_clause);
                     break;
                 } else {
-                    locks.push(self.parse_lock()?);
+                    self.parse_locking_clause(&mut locks)?;
                 }
             }
             if self.dialect.supports_select_into_after_query() {
@@ -26614,6 +26614,27 @@ impl<'a> Parser<'a> {
 
     /// Parse a FOR UPDATE/FOR SHARE clause
     pub fn parse_lock(&mut self) -> Result<LockClause, ParserError> {
+        self.parse_single_lock(None)
+    }
+
+    fn parse_locking_clause(&mut self, locks: &mut Vec<LockClause>) -> Result<(), ParserError> {
+        let mut additional_targets = Vec::new();
+        let lock = self.parse_single_lock(Some(&mut additional_targets))?;
+        let lock_type = lock.lock_type;
+        let nonblock = lock.nonblock.clone();
+        locks.push(lock);
+        locks.extend(additional_targets.into_iter().map(|target| LockClause {
+            lock_type,
+            of: Some(target),
+            nonblock: nonblock.clone(),
+        }));
+        Ok(())
+    }
+
+    fn parse_single_lock(
+        &mut self,
+        additional_targets: Option<&mut Vec<ObjectName>>,
+    ) -> Result<LockClause, ParserError> {
         let lock_type = match self.expect_one_of_keywords(&[Keyword::UPDATE, Keyword::SHARE])? {
             Keyword::UPDATE => LockType::Update,
             Keyword::SHARE => LockType::Share,
@@ -26624,7 +26645,15 @@ impl<'a> Parser<'a> {
             }
         };
         let of = if self.parse_keyword(Keyword::OF) {
-            Some(self.parse_object_name(false)?)
+            let target = self.parse_object_name(false)?;
+            if dialect_of!(self is MySqlDialect) {
+                if let Some(additional_targets) = additional_targets {
+                    while self.consume_token(&Token::Comma) {
+                        additional_targets.push(self.parse_object_name(false)?);
+                    }
+                }
+            }
+            Some(target)
         } else {
             None
         };
