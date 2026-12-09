@@ -3485,9 +3485,64 @@ pub struct MySqlSourceToken {
     pub optimizer_hint: Option<crate::ast::OptimizerHintStyle>,
 }
 
+/// Tokens supplied by a caller that has validated a plain, literal VALUES list.
+pub enum MySqlValuesDigestToken {
+    /// A parenthesis, comma, or terminating semicolon.
+    Punctuation(u8),
+    /// A number with an optional unary sign.
+    Number(Option<u8>),
+    /// A quoted string.
+    String,
+    /// The NULL literal.
+    Null,
+    /// A TRUE or FALSE keyword.
+    Boolean(bool),
+}
+
 impl<'a> MySqlTokenCursor<'a> {
     pub(crate) fn begin_canonical_digest(&mut self) -> Result<(), TokenizerError> {
         self.begin_token_analysis(false)
+    }
+
+    /// Collect an INSERT digest from the native header cursor and a checked
+    /// literal tail, without storing the tail's tokens or source ledger.
+    pub fn digest_literal_values(
+        mut self,
+        occurrence: &mut SqlSourceOccurrence,
+        feed: impl FnOnce(&mut dyn FnMut(MySqlValuesDigestToken)),
+    ) -> Result<(), TokenizerError> {
+        self.begin_canonical_digest()?;
+        while self.next_token()?.is_some() {}
+        if let Some(digest) = self.digest.as_mut() {
+            digest.finish_period(None);
+            digest.flush_word(None);
+            feed(&mut |token| match token {
+                MySqlValuesDigestToken::Punctuation(byte) => digest.push(u16::from(byte), false),
+                MySqlValuesDigestToken::Number(sign) => {
+                    if let Some(sign) = sign {
+                        digest.push(u16::from(sign), false);
+                    }
+                    digest.push(1100, true);
+                }
+                MySqlValuesDigestToken::String => digest.push(1100, false),
+                MySqlValuesDigestToken::Null => {
+                    digest.push(627, false);
+                    if !digest.full && digest.unavailable.is_none() {
+                        digest.tokens.truncate(digest.tokens.len() - 2);
+                        digest.push(1100, false);
+                    }
+                }
+                MySqlValuesDigestToken::Boolean(value) => {
+                    let word: &[u8] = if value { b"TRUE" } else { b"FALSE" };
+                    let (token, _) = mysql_digest_symbol(word).expect("native Boolean keyword");
+                    digest.push(token, false);
+                }
+            });
+        }
+        if let Some(digest) = self.finish_canonical_digest()? {
+            occurrence.attach_canonical_digest(digest);
+        }
+        Ok(())
     }
 
     /// Scans the first statement on this source without constructing an AST.
