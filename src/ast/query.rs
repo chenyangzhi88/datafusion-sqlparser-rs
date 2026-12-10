@@ -35,7 +35,7 @@ use crate::{
 /// including `WITH`, `UNION` / other set operations, and `ORDER BY`.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+#[cfg_attr(feature = "visitor", derive(VisitMut))]
 #[cfg_attr(feature = "visitor", visit(with = "visit_query"))]
 pub struct Query {
     /// WITH (common table expressions, or CTEs)
@@ -66,6 +66,30 @@ pub struct Query {
 
     /// Pipe operator
     pub pipe_operators: Vec<PipeOperator>,
+}
+
+#[cfg(feature = "visitor")]
+impl Visit for Query {
+    #[cfg_attr(feature = "recursive-protection", recursive::recursive)]
+    fn visit_dyn(&self, visitor: &mut dyn crate::ast::visitor::DynVisitor) -> bool {
+        let Self {
+            with, body, order_by, limit_clause, fetch, locks, for_clause,
+            settings, format_clause, pipe_operators,
+        } = self;
+        visitor.pre_visit_query(self)
+            && (!visitor.should_visit_query_children(self)
+                || (with.visit_dyn(visitor)
+                    && body.visit_dyn(visitor)
+                    && order_by.visit_dyn(visitor)
+                    && limit_clause.visit_dyn(visitor)
+                    && fetch.visit_dyn(visitor)
+                    && locks.visit_dyn(visitor)
+                    && for_clause.visit_dyn(visitor)
+                    && settings.visit_dyn(visitor)
+                    && format_clause.visit_dyn(visitor)
+                    && pipe_operators.visit_dyn(visitor)))
+            && visitor.post_visit_query(self)
+    }
 }
 
 impl fmt::Display for Query {

@@ -41,7 +41,7 @@ impl Parser<'_> {
         if self.parse_keyword(Keyword::TO) {
             return self.parse_identifier().map(AlterViewOptions::RenameTo).map(Some);
         }
-        self.parse_keyword(Keyword::COLUMN);
+        let _ = self.parse_keyword(Keyword::COLUMN);
         let old_name = self.parse_identifier()?;
         self.expect_keyword(Keyword::TO)?;
         let new_name = self.parse_identifier()?;

@@ -347,6 +347,11 @@ pub trait Visitor {
         true
     }
 
+    /// Whether to descend into this query after its pre-visit callback.
+    fn should_visit_query_children(&mut self, _query: &Query) -> bool {
+        true
+    }
+
     /// Invoked for any queries that appear in the AST before visiting children
     fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
         ControlFlow::Continue(())
@@ -805,6 +810,7 @@ define_dyn_visitor! {
     VISIT_ALLOCATIONS => visits_allocations,
     VISIT_CLONE_ALLOCATIONS => visits_clone_allocations;
     select should_visit_values_rows(values: &Values);
+    select should_visit_query_children(query: &Query);
     fn visit_allocation(bytes: Option<usize>, shared: bool);
     fn pre_visit_query(query: &Query);
     fn post_visit_query(query: &Query);
