@@ -4721,6 +4721,13 @@ fn every_mysql_partition_method_has_a_distinct_typed_identity() {
 
 #[test]
 fn malformed_mysql_statement_corpus_is_rejected() {
+    // MySQL 8.0.46 sql_yacc.yy part_option_list accepts repeated COMMENT.
+    // Keep both occurrences so PT_partition_comment can select the last one.
+    let repeated = parse_one("ALTER TABLE t PARTITION BY RANGE(id) (PARTITION p VALUES LESS THAN MAXVALUE COMMENT='a' COMMENT='b')");
+    let rendered = repeated.to_string();
+    assert!(rendered.contains("COMMENT = 'a' COMMENT = 'b'"), "{rendered}");
+    assert_eq!(parse_one(&rendered), repeated);
+
     for sql in [
         "RENAME TABLE a TO b, c",
         "DELETE QUICK LOW_PRIORITY FROM t",
@@ -4753,7 +4760,6 @@ fn malformed_mysql_statement_corpus_is_rejected() {
         "ALTER TABLE t PARTITION BY RANGE(id) SUBPARTITION BY HASH(id) SUBPARTITIONS 2 (PARTITION p VALUES LESS THAN MAXVALUE (SUBPARTITION s0))",
         "ALTER TABLE t PARTITION BY RANGE(id) (PARTITION p VALUES LESS THAN (10), PARTITION P VALUES LESS THAN MAXVALUE)",
         "ALTER TABLE t PARTITION BY RANGE(id) SUBPARTITION BY HASH(id) (PARTITION p0 VALUES LESS THAN (10) (SUBPARTITION same), PARTITION p1 VALUES LESS THAN MAXVALUE (SUBPARTITION SAME))",
-        "ALTER TABLE t PARTITION BY RANGE(id) (PARTITION p VALUES LESS THAN MAXVALUE COMMENT='a' COMMENT='b')",
         "ALTER TABLE t PARTITION BY RANGE(id) (PARTITION p VALUES LESS THAN MAXVALUE COMMENT=unquoted)",
         "ALTER TABLE t PARTITION BY RANGE(id) PARTITIONS 2 (PARTITION p VALUES LESS THAN MAXVALUE)",
         "ALTER TABLE t PARTITION BY RANGE(id) SUBPARTITION BY HASH(id) SUBPARTITIONS 8192 (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)",

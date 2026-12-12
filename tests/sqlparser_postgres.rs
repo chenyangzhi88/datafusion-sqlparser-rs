@@ -4853,6 +4853,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
             function_body: Some(CreateFunctionBody::AsBeforeOptions {
                 body: Expr::Value(
@@ -4898,6 +4899,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
             function_body: Some(CreateFunctionBody::AsBeforeOptions {
                 body: Expr::Value(
@@ -4947,6 +4949,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
             function_body: Some(CreateFunctionBody::AsBeforeOptions {
                 body: Expr::Value(
@@ -4996,6 +4999,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
             function_body: Some(CreateFunctionBody::AsBeforeOptions {
                 body: Expr::Value(
@@ -5039,6 +5043,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
             function_body: Some(CreateFunctionBody::AsBeforeOptions {
                 body: Expr::Value(
@@ -5087,6 +5092,7 @@ fn parse_create_function() {
             )),
             parallel: Some(FunctionParallel::Safe),
             security: None,
+            leakproof: None,
             set_params: vec![],
             function_body: Some(CreateFunctionBody::AsBeforeOptions {
                 body: Expr::Value(
@@ -5229,6 +5235,7 @@ fn parse_create_function_c_with_module_pathname() {
             cost: None,
             parallel: Some(FunctionParallel::Safe),
             security: None,
+            leakproof: None,
             set_params: vec![],
             function_body: Some(CreateFunctionBody::AsBeforeOptions {
                 body: Expr::Value(
@@ -7098,6 +7105,7 @@ parsed_source: RoutineSourceProvenance::default(), mysql_body: None,
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
             using: None,
             language: Some(Ident::new("plpgsql")),

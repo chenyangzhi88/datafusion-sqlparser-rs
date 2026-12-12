@@ -1224,6 +1224,36 @@ pub trait Dialect: Debug + Any {
         false
     }
 
+    /// Enable FOR KEY SHARE and FOR NO KEY UPDATE.
+    fn supports_key_lock_strengths(&self) -> bool {
+        false
+    }
+
+    /// Enable SHOW SESSION AUTHORIZATION as a single setting.
+    fn supports_show_session_authorization(&self) -> bool {
+        false
+    }
+
+    /// Enable [NOT] LEAKPROOF in CREATE FUNCTION.
+    fn supports_function_leakproof(&self) -> bool {
+        false
+    }
+
+    /// Enable FREEZE ON/OFF and FORCE_QUOTE * in COPY.
+    fn supports_postgres_copy_options(&self) -> bool {
+        false
+    }
+
+    /// Enable SUBSTRING(value SIMILAR pattern ESCAPE escape).
+    fn supports_substring_similar(&self) -> bool {
+        false
+    }
+
+    /// Enable NULLS [NOT] DISTINCT on a column UNIQUE constraint.
+    fn supports_column_unique_nulls_distinct(&self) -> bool {
+        false
+    }
+
     /// PostgreSQL Sconst scanning, including newline continuation and UESCAPE.
     /// LOAD accepts only a decoded filename string under this grammar.
     fn supports_postgres_string_constants(&self) -> bool {

@@ -5351,6 +5351,7 @@ impl<'a> Parser<'a> {
 
     /// Parse `SUBSTRING`/`SUBSTR` expressions: `SUBSTRING(expr FROM start FOR length)` or `SUBSTR(expr, start, length)`.
     pub fn parse_substring(&mut self) -> Result<Expr, ParserError> {
+        let span = self.peek_token_ref().span;
         let shorthand = match self.expect_one_of_keywords(&[Keyword::SUBSTR, Keyword::SUBSTRING])? {
             Keyword::SUBSTR => true,
             Keyword::SUBSTRING => false,
@@ -5361,6 +5362,31 @@ impl<'a> Parser<'a> {
         };
         self.expect_token(&Token::LParen)?;
         let expr = self.parse_expr()?;
+        if !shorthand && self.dialect.supports_substring_similar() && self.parse_keyword(Keyword::SIMILAR) {
+            let pattern = self.parse_expr()?;
+            self.expect_keyword_is(Keyword::ESCAPE)?;
+            let escape = self.parse_expr()?;
+            self.expect_token(&Token::RParen)?;
+            // The SQL grammar selects the three-argument system overload.
+            return Ok(Expr::Function(Function {
+                name: ObjectName::from(vec![Ident::new("pg_catalog"), Ident::with_span(span, "substring")]),
+                origin: crate::ast::FunctionOrigin::Source,
+                from_first_last: None,
+                mysql_literal_source: None,
+                uses_odbc_syntax: false,
+                parameters: FunctionArguments::None,
+                args: FunctionArguments::List(FunctionArgumentList {
+                    duplicate_treatment: None,
+                    args: [expr, pattern, escape].into_iter()
+                        .map(|expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))).collect(),
+                    clauses: vec![],
+                }),
+                filter: None,
+                null_treatment: None,
+                over: None,
+                within_group: vec![],
+            }));
+        }
         let mut from_expr = None;
         let special = self.consume_token(&Token::Comma);
         if special || self.parse_keyword(Keyword::FROM) {
@@ -8826,6 +8852,7 @@ impl<'a> Parser<'a> {
             cost: None,
             parallel: None,
             security,
+            leakproof: None,
             set_params: Vec::new(),
             using: None,
             language: None,
@@ -9000,6 +9027,7 @@ impl<'a> Parser<'a> {
             security: Option<FunctionSecurity>,
         }
         let mut body = Body::default();
+        let mut leakproof = None;
         let mut sql_body_span = Span::empty();
         let mut set_params: Vec<FunctionDefinitionSetParam> = Vec::new();
         loop {
@@ -9012,7 +9040,15 @@ impl<'a> Parser<'a> {
                 }
                 Ok(())
             }
-            if self.parse_keyword(Keyword::AS) {
+            if self.dialect.supports_function_leakproof() && self.parse_keyword(Keyword::LEAKPROOF) {
+                ensure_not_set(&leakproof, "LEAKPROOF")?;
+                leakproof = Some(true);
+            } else if self.dialect.supports_function_leakproof()
+                && self.parse_keywords(&[Keyword::NOT, Keyword::LEAKPROOF])
+            {
+                ensure_not_set(&leakproof, "LEAKPROOF")?;
+                leakproof = Some(false);
+            } else if self.parse_keyword(Keyword::AS) {
                 ensure_not_set(&body.function_body, "AS")?;
                 body.function_body = Some(self.parse_create_function_body_string()?);
             } else if self.parse_keyword(Keyword::LANGUAGE) {
@@ -9139,6 +9175,7 @@ impl<'a> Parser<'a> {
             cost: body.cost,
             parallel: body.parallel,
             security: body.security,
+            leakproof,
             set_params,
             language: body.language,
             function_body: body.function_body,
@@ -9181,6 +9218,7 @@ impl<'a> Parser<'a> {
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
             language: None,
             determinism_specifier: None,
@@ -9268,6 +9306,7 @@ impl<'a> Parser<'a> {
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
         })
     }
@@ -9362,6 +9401,7 @@ impl<'a> Parser<'a> {
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
         })
     }
@@ -13328,6 +13368,11 @@ impl<'a> Parser<'a> {
                 } else {
                     KeyOrIndexDisplay::None
                 };
+            let nulls_distinct = if self.dialect.supports_column_unique_nulls_distinct() {
+                self.parse_optional_nulls_distinct()?
+            } else {
+                NullsDistinctOption::None
+            };
             let characteristics = self.parse_constraint_characteristics()?;
             Ok(Some(
                 UniqueConstraint {
@@ -13338,7 +13383,7 @@ impl<'a> Parser<'a> {
                     columns: vec![],
                     index_options: vec![],
                     characteristics,
-                    nulls_distinct: NullsDistinctOption::None,
+                    nulls_distinct,
                 }
                 .into(),
             ))
@@ -17027,6 +17072,12 @@ impl<'a> Parser<'a> {
             Keyword::ENCODING,
         ]) {
             Some(Keyword::FORMAT) => CopyOption::Format(self.parse_identifier()?),
+            Some(Keyword::FREEZE) if self.dialect.supports_postgres_copy_options() => {
+                CopyOption::Freeze(!matches!(
+                    self.parse_one_of_keywords(&[Keyword::TRUE, Keyword::FALSE, Keyword::ON, Keyword::OFF]),
+                    Some(Keyword::FALSE | Keyword::OFF)
+                ))
+            }
             Some(Keyword::FREEZE) => CopyOption::Freeze(!matches!(
                 self.parse_one_of_keywords(&[Keyword::TRUE, Keyword::FALSE]),
                 Some(Keyword::FALSE)
@@ -17067,6 +17118,8 @@ impl<'a> Parser<'a> {
             }
             Some(Keyword::QUOTE) => CopyOption::Quote(self.parse_literal_char()?),
             Some(Keyword::ESCAPE) => CopyOption::Escape(self.parse_literal_char()?),
+            Some(Keyword::FORCE_QUOTE) if self.dialect.supports_postgres_copy_options()
+                && self.consume_token(&Token::Mul) => CopyOption::ForceQuoteAll,
             Some(Keyword::FORCE_QUOTE) => {
                 CopyOption::ForceQuote(self.parse_parenthesized_column_list(Mandatory, false)?)
             }
@@ -22330,6 +22383,14 @@ impl<'a> Parser<'a> {
         let terse = self.parse_keyword(Keyword::TERSE);
         let extended = self.parse_keyword(Keyword::EXTENDED);
         let full = self.parse_keyword(Keyword::FULL);
+        if self.dialect.supports_show_session_authorization() {
+            let span = Span::new(self.peek_token_ref().span.start, self.peek_nth_token_ref(1).span.end);
+            if self.parse_keywords(&[Keyword::SESSION, Keyword::AUTHORIZATION]) {
+                return Ok(Statement::ShowVariable {
+                    variable: vec![Ident::with_span(span, "session_authorization")],
+                });
+            }
+        }
         let session = self.parse_keyword(Keyword::SESSION);
         let global = self.parse_keyword(Keyword::GLOBAL);
         let external = self.parse_keyword(Keyword::EXTERNAL);
@@ -26635,13 +26696,23 @@ impl<'a> Parser<'a> {
         &mut self,
         additional_targets: Option<&mut Vec<ObjectName>>,
     ) -> Result<LockClause, ParserError> {
-        let lock_type = match self.expect_one_of_keywords(&[Keyword::UPDATE, Keyword::SHARE])? {
+        let lock_type = if self.dialect.supports_key_lock_strengths()
+            && self.parse_keywords(&[Keyword::NO, Keyword::KEY, Keyword::UPDATE])
+        {
+            LockType::NoKeyUpdate
+        } else if self.dialect.supports_key_lock_strengths()
+            && self.parse_keywords(&[Keyword::KEY, Keyword::SHARE])
+        {
+            LockType::KeyShare
+        } else {
+            match self.expect_one_of_keywords(&[Keyword::UPDATE, Keyword::SHARE])? {
             Keyword::UPDATE => LockType::Update,
             Keyword::SHARE => LockType::Share,
             unexpected_keyword => {
                 return Err(ParserError::ParserError(format!(
                     "Internal parser error: expected any of {{UPDATE, SHARE}}, got {unexpected_keyword:?}"
                 )));
+            }
             }
         };
         let of = if self.parse_keyword(Keyword::OF) {

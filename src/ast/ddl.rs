@@ -3038,7 +3038,7 @@ impl fmt::Display for ColumnOption {
                 Ok(())
             }
             Unique(constraint) => {
-                write!(f, "UNIQUE{:>}", constraint.index_type_display)?;
+                write!(f, "UNIQUE{}{:>}", constraint.nulls_distinct, constraint.index_type_display)?;
                 if let Some(characteristics) = &constraint.characteristics {
                     write!(f, " {characteristics}")?;
                 }
@@ -5075,6 +5075,9 @@ pub struct CreateFunction {
     ///
     /// [PostgreSQL](https://www.postgresql.org/docs/current/sql-createfunction.html)
     pub set_params: Vec<FunctionDefinitionSetParam>,
+    /// PostgreSQL [NOT] LEAKPROOF.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub leakproof: Option<bool>,
     /// USING ... (Hive only)
     pub using: Option<CreateFunctionUsing>,
     /// Language used in a UDF definition.
@@ -5149,6 +5152,9 @@ impl fmt::Display for CreateFunction {
         }
         for set_param in &self.set_params {
             write!(f, " {set_param}")?;
+        }
+        if let Some(leakproof) = self.leakproof {
+            write!(f, " {}LEAKPROOF", if leakproof { "" } else { "NOT " })?;
         }
         if let Some(remote_connection) = &self.remote_connection {
             write!(f, " REMOTE WITH CONNECTION {remote_connection}")?;

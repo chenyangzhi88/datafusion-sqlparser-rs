@@ -1793,6 +1793,8 @@ fn tokenize_question_mark() {
 
 #[test]
 fn tokenize_multiline_comment_with_comment_hint() {
+    // The executable comment delimiters each own a whitespace token
+    // in addition to any actual spaces in the body and outside the comment.
     let sql = String::from("0/*! word */1");
 
     let dialect = MySqlDialect {};
@@ -1800,11 +1802,13 @@ fn tokenize_multiline_comment_with_comment_hint() {
     let expected = vec![
         Token::Number("0".to_string(), false),
         Token::Whitespace(Whitespace::Space),
+        Token::Whitespace(Whitespace::Space),
         Token::Word(Word {
             value: "word".to_string(),
             quote_style: None,
             keyword: Keyword::NoKeyword,
         }),
+        Token::Whitespace(Whitespace::Space),
         Token::Whitespace(Whitespace::Space),
         Token::Number("1".to_string(), false),
     ];
@@ -1820,6 +1824,7 @@ fn tokenize_multiline_comment_with_comment_hint_and_version() {
         Token::Number("0".to_string(), false),
         Token::Whitespace(Whitespace::Space),
         Token::Whitespace(Whitespace::Space),
+        Token::Whitespace(Whitespace::Space),
         Token::Word(Word {
             value: "KEY_BLOCK_SIZE".to_string(),
             quote_style: None,
@@ -1829,6 +1834,7 @@ fn tokenize_multiline_comment_with_comment_hint_and_version() {
         Token::Eq,
         Token::Whitespace(Whitespace::Space),
         Token::Number("1024".to_string(), false),
+        Token::Whitespace(Whitespace::Space),
         Token::Whitespace(Whitespace::Space),
         Token::Number("1".to_string(), false),
     ];
@@ -1843,6 +1849,8 @@ fn tokenize_multiline_comment_with_comment_hint_and_version() {
             Token::Whitespace(Whitespace::Space),
             Token::Whitespace(Whitespace::Space),
             Token::Whitespace(Whitespace::Space),
+            Token::Whitespace(Whitespace::Space),
+            Token::Whitespace(Whitespace::Space),
             Token::Number("1".to_string(), false),
         ],
         tokens,
@@ -1854,6 +1862,8 @@ fn tokenize_multiline_comment_with_comment_hint_and_version() {
             Token::Number("0".to_string(), false),
             Token::Whitespace(Whitespace::Space),
             Token::Whitespace(Whitespace::Space),
+            Token::Whitespace(Whitespace::Space),
+            Token::Whitespace(Whitespace::Space),
             Token::Number("1".to_string(), false),
         ],
         tokens,
@@ -1862,6 +1872,8 @@ fn tokenize_multiline_comment_with_comment_hint_and_version() {
     compare(
         vec![
             Token::Number("0".to_string(), false),
+            Token::Whitespace(Whitespace::Space),
+            Token::Whitespace(Whitespace::Space),
             Token::Whitespace(Whitespace::Space),
             Token::Whitespace(Whitespace::Space),
             Token::Whitespace(Whitespace::Space),

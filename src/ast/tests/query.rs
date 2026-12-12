@@ -302,3 +302,53 @@ fn derived_hint_bound_source_pending_fact_clone_hash_and_payload_are_logical_not
         );
     }
 }
+
+#[test]
+fn postgres_native_grammar_round_trips_and_keeps_dialect_boundaries() {
+    use crate::dialect::{Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect};
+    use crate::parser::Parser;
+
+    fn round_trip(dialect: &dyn Dialect, sql: &str) -> String {
+        let parsed = Parser::parse_sql(dialect, sql).unwrap();
+        let rendered = parsed[0].to_string();
+        assert_eq!(Parser::parse_sql(dialect, &rendered).unwrap(), parsed, "{sql}");
+        #[cfg(feature = "serde")]
+        {
+            let json = serde_json::to_string(&parsed).unwrap();
+            assert_eq!(serde_json::from_str::<Vec<Statement>>(&json).unwrap(), parsed);
+        }
+        rendered
+    }
+
+    for (sql, fragment) in [
+        ("SELECT * FROM t FOR NO KEY UPDATE OF t NOWAIT", "FOR NO KEY UPDATE OF t NOWAIT"),
+        ("SELECT * FROM t FOR KEY SHARE SKIP LOCKED", "FOR KEY SHARE SKIP LOCKED"),
+        ("SHOW SESSION /* comment */ AUTHORIZATION", "SHOW session_authorization"),
+        ("CREATE FUNCTION f() RETURNS int LEAKPROOF RETURN 1", " LEAKPROOF"),
+        ("CREATE FUNCTION f() RETURNS int NOT LEAKPROOF RETURN 1", " NOT LEAKPROOF"),
+        ("COPY t FROM '/tmp/in' (FREEZE ON)", "FREEZE"),
+        ("COPY t FROM '/tmp/in' (FREEZE OFF)", "FREEZE FALSE"),
+        ("COPY t TO STDOUT (FORMAT csv, FORCE_QUOTE *)", "FORCE_QUOTE *"),
+        ("SELECT SUBSTRING(a || b SIMILAR p ESCAPE e)", "pg_catalog.substring(a || b, p, e)"),
+        ("SELECT TRIM(a), TRIM(TRAILING FROM b)", "TRIM(a), TRIM(TRAILING FROM b)"),
+        ("CREATE TABLE t (id int UNIQUE NULLS NOT DISTINCT)", "UNIQUE NULLS NOT DISTINCT"),
+        ("ALTER TABLE t ADD COLUMN x int UNIQUE NULLS DISTINCT", "UNIQUE NULLS DISTINCT"),
+    ] {
+        assert!(round_trip(&PostgreSqlDialect {}, sql).contains(fragment), "{sql}");
+    }
+    for dialect in [&MySqlDialect {} as &dyn Dialect, &GenericDialect {}] {
+        for sql in ["SELECT * FROM t FOR UPDATE", "SELECT * FROM t FOR SHARE", "SELECT TRIM(a) FROM t"] {
+            round_trip(dialect, sql);
+        }
+        for sql in ["SELECT * FROM t FOR KEY SHARE", "SELECT * FROM t FOR NO KEY UPDATE",
+            "CREATE TABLE t (id int UNIQUE NULLS NOT DISTINCT)", "COPY t TO STDOUT (FORCE_QUOTE *)"] {
+            assert!(Parser::parse_sql(dialect, sql).is_err(), "{sql}");
+        }
+    }
+    for sql in [
+        "CREATE FUNCTION f() RETURNS int NOT LEAKPROOF LEAKPROOF RETURN 1",
+        "SELECT SUBSTRING(a SIMILAR p)", "SELECT * FROM t FOR KEY UPDATE",
+    ] {
+        assert!(Parser::parse_sql(&PostgreSqlDialect {}, sql).is_err(), "{sql}");
+    }
+}

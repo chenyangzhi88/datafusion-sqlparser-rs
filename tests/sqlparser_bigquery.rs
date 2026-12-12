@@ -2295,6 +2295,7 @@ fn test_bigquery_create_function() {
             cost: None,
             parallel: None,
             security: None,
+            leakproof: None,
             set_params: vec![],
         })
     );

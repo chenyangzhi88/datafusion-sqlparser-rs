@@ -59,6 +59,8 @@ serde_json = { version = "1.0", optional = true }
 sqlparser_derive = { version = "0.5.0", path = "derive", optional = true }
 
 [dev-dependencies]
+# The AST tests exercise the same visitor and serialization contracts as the product.
+sqlparser = { path = ".", features = ["visitor", "serde"] }
 serde_json = "1.0"
 simple_logger = "5.0"
 matches = "0.1"

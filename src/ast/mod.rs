@@ -10778,6 +10778,8 @@ pub enum CopyOption {
     ForceNull(Vec<Ident>),
     /// ENCODING 'encoding_name'
     Encoding(String),
+    /// FORCE_QUOTE * applies to all non-null fields.
+    ForceQuoteAll,
 }
 
 impl fmt::Display for CopyOption {
@@ -10795,6 +10797,7 @@ impl fmt::Display for CopyOption {
             HeaderMatch => write!(f, "HEADER MATCH"),
             Quote(char) => write!(f, "QUOTE '{char}'"),
             Escape(char) => write!(f, "ESCAPE '{char}'"),
+            ForceQuoteAll => write!(f, "FORCE_QUOTE *"),
             ForceQuote(columns) => write!(f, "FORCE_QUOTE ({})", display_comma_separated(columns)),
             ForceNotNull(columns) => {
                 write!(f, "FORCE_NOT_NULL ({})", display_comma_separated(columns))

@@ -141,6 +141,12 @@ impl Dialect for PostgreSqlDialect {
             {
                 Some(Ok(COLLATE_PREC))
             }
+            // A bare SIMILAR terminates the source expression in SUBSTRING.
+            Token::Word(w) if w.keyword == Keyword::SIMILAR
+                && !matches!(&parser.peek_nth_token_ref(1).token, Token::Word(next) if next.keyword == Keyword::TO) =>
+            {
+                Some(Ok(self.prec_unknown()))
+            }
             Token::LBracket => Some(Ok(BRACKET_PREC)),
             Token::Arrow
             | Token::LongArrow
@@ -239,6 +245,36 @@ impl Dialect for PostgreSqlDialect {
 
     /// See <https://www.postgresql.org/docs/current/sql-load.html>
     fn supports_load_extension(&self) -> bool {
+        true
+    }
+
+    /// Enable FOR KEY SHARE and FOR NO KEY UPDATE.
+    fn supports_key_lock_strengths(&self) -> bool {
+        true
+    }
+
+    /// Enable SHOW SESSION AUTHORIZATION as a single setting.
+    fn supports_show_session_authorization(&self) -> bool {
+        true
+    }
+
+    /// Enable [NOT] LEAKPROOF in CREATE FUNCTION.
+    fn supports_function_leakproof(&self) -> bool {
+        true
+    }
+
+    /// Enable FREEZE ON/OFF and FORCE_QUOTE * in COPY.
+    fn supports_postgres_copy_options(&self) -> bool {
+        true
+    }
+
+    /// Enable SUBSTRING(value SIMILAR pattern ESCAPE escape).
+    fn supports_substring_similar(&self) -> bool {
+        true
+    }
+
+    /// Enable NULLS [NOT] DISTINCT on a column UNIQUE constraint.
+    fn supports_column_unique_nulls_distinct(&self) -> bool {
         true
     }
 
