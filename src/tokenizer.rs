@@ -1158,6 +1158,54 @@ pub enum MySqlHintKeyword {
     NoDerivedConditionPushdown,
 }
 impl MySqlHintKeyword {
+    /// Canonical server spelling for hint diagnostics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bka => "BKA",
+            Self::Bnl => "BNL",
+            Self::Dupsweedout => "DUPSWEEDOUT",
+            Self::Firstmatch => "FIRSTMATCH",
+            Self::Intoexists => "INTOEXISTS",
+            Self::Loosescan => "LOOSESCAN",
+            Self::Materialization => "MATERIALIZATION",
+            Self::MaxExecutionTime => "MAX_EXECUTION_TIME",
+            Self::NoBka => "NO_BKA",
+            Self::NoBnl => "NO_BNL",
+            Self::NoIcp => "NO_ICP",
+            Self::NoMrr => "NO_MRR",
+            Self::NoRangeOptimization => "NO_RANGE_OPTIMIZATION",
+            Self::NoSemijoin => "NO_SEMIJOIN",
+            Self::Mrr => "MRR",
+            Self::QbName => "QB_NAME",
+            Self::Semijoin => "SEMIJOIN",
+            Self::SetVar => "SET_VAR",
+            Self::Subquery => "SUBQUERY",
+            Self::Merge => "MERGE",
+            Self::NoMerge => "NO_MERGE",
+            Self::JoinPrefix => "JOIN_PREFIX",
+            Self::JoinSuffix => "JOIN_SUFFIX",
+            Self::JoinOrder => "JOIN_ORDER",
+            Self::JoinFixedOrder => "JOIN_FIXED_ORDER",
+            Self::IndexMerge => "INDEX_MERGE",
+            Self::NoIndexMerge => "NO_INDEX_MERGE",
+            Self::ResourceGroup => "RESOURCE_GROUP",
+            Self::SkipScan => "SKIP_SCAN",
+            Self::NoSkipScan => "NO_SKIP_SCAN",
+            Self::HashJoin => "HASH_JOIN",
+            Self::NoHashJoin => "NO_HASH_JOIN",
+            Self::Index => "INDEX",
+            Self::NoIndex => "NO_INDEX",
+            Self::JoinIndex => "JOIN_INDEX",
+            Self::NoJoinIndex => "NO_JOIN_INDEX",
+            Self::GroupIndex => "GROUP_INDEX",
+            Self::NoGroupIndex => "NO_GROUP_INDEX",
+            Self::OrderIndex => "ORDER_INDEX",
+            Self::NoOrderIndex => "NO_ORDER_INDEX",
+            Self::DerivedConditionPushdown => "DERIVED_CONDITION_PUSHDOWN",
+            Self::NoDerivedConditionPushdown => "NO_DERIVED_CONDITION_PUSHDOWN",
+        }
+    }
+
     /// Borrow fixed native keyword metadata; this alone grants no Source role.
     pub fn from_word(word: &str) -> Option<Self> {
         if word.eq_ignore_ascii_case("BKA") {

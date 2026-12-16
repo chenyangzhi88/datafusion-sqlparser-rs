@@ -5496,6 +5496,8 @@ pub enum Statement {
         /// `EXPLAIN ESTIMATE`
         /// [Clickhouse](https://clickhouse.com/docs/en/sql-reference/statements/explain#explain-estimate)
         estimate: bool,
+        /// Optional default schema scoped to this EXPLAIN statement.
+        for_schema: Option<Ident>,
         /// A SQL query that specifies what to explain
         statement: Box<Statement>,
         /// Optional output format of explain
@@ -6009,6 +6011,7 @@ impl fmt::Display for Statement {
                 analyze,
                 query_plan,
                 estimate,
+                for_schema,
                 statement,
                 format,
                 options,
@@ -6037,6 +6040,9 @@ impl fmt::Display for Statement {
                     write!(f, "({}) ", display_comma_separated(options))?;
                 }
 
+                if let Some(schema) = for_schema {
+                    write!(f, "FOR SCHEMA {schema} ")?;
+                }
                 write!(f, "{statement}")
             }
             Statement::Query(s) => s.fmt(f),
@@ -9309,6 +9315,13 @@ impl fmt::Display for FunctionArgumentList {
 #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
 /// Clauses that can appear inside a function argument list.
 pub enum FunctionArgumentClause {
+    /// MySQL WEIGHT_STRING width and per-level (first, last, descending, reverse) flags.
+    MySqlWeight {
+        /// AS BINARY (true) or CHAR (false) with its length.
+        width: Option<(bool, u32)>,
+        /// One-based ranges in source order.
+        levels: Vec<((u8, u8), (bool, bool))>,
+    },
     /// MySQL character-set clause used by `CHAR(... USING charset)`.
     UsingCharacterSet(Ident),
     /// Indicates how `NULL`s should be handled in the calculation, e.g. in `FIRST_VALUE` on [BigQuery].
@@ -9358,6 +9371,22 @@ pub enum FunctionArgumentClause {
 impl fmt::Display for FunctionArgumentClause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            FunctionArgumentClause::MySqlWeight { width, levels } => {
+                if let Some((binary, length)) = width {
+                    write!(f, "AS {}({length})", if *binary { "BINARY" } else { "CHAR" })?;
+                }
+                for (i, ((first, last), (desc, reverse))) in levels.iter().enumerate() {
+                    if i == 0 {
+                        if width.is_some() { write!(f, " ")?; }
+                        write!(f, "LEVEL ")?;
+                    } else { write!(f, ", ")?; }
+                    write!(f, "{first}")?;
+                    if first != last { write!(f, "-{last}")?; }
+                    if *desc { write!(f, " DESC")?; }
+                    if *reverse { write!(f, " REVERSE")?; }
+                }
+                Ok(())
+            }
             FunctionArgumentClause::UsingCharacterSet(charset) => {
                 write!(f, "USING {charset}")
             }
@@ -13518,6 +13547,19 @@ pub struct OptimizerHint {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
 pub enum MySqlHintDirective {
+    /// Table, join and access path directives on a SELECT block.
+    Optimizer {
+        /// Canonical keyword.
+        name: String,
+        /// Optional block prefix.
+        query_block: Option<String>,
+        /// Aliases and optional individual block suffixes.
+        tables: Vec<(String, Option<String>)>,
+        /// Optional keys for an access path directive.
+        indexes: Vec<String>,
+    },
+    /// Requested resource group.
+    ResourceGroup(String),
     /// Original native derived-condition table/query-block policy.
     DerivedConditionPushdown {
         /// Optional initial query-block token; overrides per-table QB tokens.

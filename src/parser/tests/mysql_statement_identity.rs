@@ -5059,6 +5059,8 @@ fn mysql_explain_accepts_query_and_dml_but_not_portable_utility_wrappers() {
     let dialect = MySqlDialect {};
     for sql in [
         "EXPLAIN SELECT 1",
+        "EXPLAIN FOR SCHEMA db SELECT 1",
+        "EXPLAIN FORMAT=JSON FOR DATABASE db SELECT 1",
         "EXPLAIN WITH c AS (SELECT 1 AS n) SELECT n FROM c",
         "EXPLAIN INSERT INTO t VALUES(1)",
         "EXPLAIN REPLACE INTO t VALUES(1)",
@@ -5536,5 +5538,19 @@ fn mysql_oltp_clause_combinations() {
         "CREATE INDEX i ON t(a) KEY_BLOCK_SIZE=-1",
     ] {
         assert!(crate::parser::Parser::parse_sql(&crate::dialect::MySqlDialect {}, sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn weight_string_clauses_require_mysql_lengths_and_levels() {
+    use crate::dialect::MySqlDialect;
+    use crate::parser::Parser;
+    for sql in ["SELECT WEIGHT_STRING(s AS CHAR(4) LEVEL 1, 2-3 DESC REVERSE)",
+        "SELECT WEIGHT_STRING(s AS BINARY(8))", "SELECT WEIGHT_STRING(s, 4, 2, 1)"] {
+        assert_eq!(Parser::parse_sql(&MySqlDialect {}, sql).unwrap()[0].to_string(), sql);
+    }
+    for sql in ["SELECT WEIGHT_STRING(s AS CHAR(0))", "SELECT WEIGHT_STRING(s LEVEL 3-1)",
+        "SELECT WEIGHT_STRING(s, 2)"] {
+        assert!(Parser::parse_sql(&MySqlDialect {}, sql).is_err());
     }
 }

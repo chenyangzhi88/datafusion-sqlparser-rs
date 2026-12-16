@@ -4653,6 +4653,55 @@ impl<'a> Parser<'a> {
         self.parse_normal_function_call(name)
     }
 
+    fn parse_mysql_weight_string(&mut self) -> Result<FunctionArgumentList, ParserError> {
+        let mut args = vec![FunctionArg::Unnamed(FunctionArgExpr::Expr(self.parse_expr()?))];
+        let mut clauses = Vec::new();
+        if self.peek_token_ref().token == Token::Comma {
+            for _ in 0..3 {
+                self.expect_token(&Token::Comma)?;
+                let n = self.parse_literal_uint()?;
+                if n > u32::MAX as u64 {
+                    return self.expected_ref("unsigned 32-bit integer", self.peek_token_ref());
+                }
+                args.push(FunctionArg::Unnamed(FunctionArgExpr::Expr(
+                    Expr::Value(Value::Number(n.to_string(), false).into()))));
+            }
+        } else {
+            let width = if self.parse_keyword(Keyword::AS) {
+                let binary = self.parse_keyword(Keyword::BINARY);
+                if !binary { self.expect_keyword(Keyword::CHAR)?; }
+                self.expect_token(&Token::LParen)?;
+                let n = self.parse_literal_uint()?;
+                if n == 0 || n > u32::MAX as u64 {
+                    return self.expected_ref("positive 32-bit length", self.peek_token_ref());
+                }
+                self.expect_token(&Token::RParen)?;
+                Some((binary, n as u32))
+            } else { None };
+            let mut levels = Vec::new();
+            if self.parse_keyword(Keyword::LEVEL) {
+                loop {
+                    let first = self.parse_literal_uint()?;
+                    let last = if self.consume_token(&Token::Minus) {
+                        self.parse_literal_uint()?
+                    } else { first };
+                    if first == 0 || first > last || last > 6 {
+                        return self.expected_ref("weight level in 1..6", self.peek_token_ref());
+                    }
+                    let desc = !self.parse_keyword(Keyword::ASC) && self.parse_keyword(Keyword::DESC);
+                    let reverse = self.parse_mysql_word("REVERSE");
+                    levels.push(((first as u8, last as u8), (desc, reverse)));
+                    if !self.consume_token(&Token::Comma) { break; }
+                }
+            }
+            if width.is_some() || !levels.is_empty() {
+                clauses.push(FunctionArgumentClause::MySqlWeight { width, levels });
+            }
+        }
+        self.expect_token(&Token::RParen)?;
+        Ok(FunctionArgumentList { duplicate_treatment: None, args, clauses })
+    }
+
     fn parse_normal_function_call(&mut self, name: ObjectName) -> Result<Function, ParserError> {
         self.expect_token(&Token::LParen)?;
 
@@ -4679,7 +4728,14 @@ impl<'a> Parser<'a> {
         let mysql_char = dialect_of!(self is MySqlDialect)
             && matches!(name.0.as_slice(), [part] if part.as_ident().is_some_and(|name|
                 name.quote_style.is_none() && name.value.eq_ignore_ascii_case("CHAR")));
-        let mut args = self.parse_function_argument_list_with_mysql_char(mysql_char)?;
+        let mut args = if dialect_of!(self is MySqlDialect)
+            && matches!(name.0.as_slice(), [part] if part.as_ident().is_some_and(|id|
+                id.quote_style.is_none() && id.value.eq_ignore_ascii_case("WEIGHT_STRING")))
+        {
+            self.parse_mysql_weight_string()?
+        } else {
+            self.parse_function_argument_list_with_mysql_char(mysql_char)?
+        };
         let mut parameters = FunctionArguments::None;
         // ClickHouse aggregations support parametric functions like `HISTOGRAM(0.5, 0.6)(x, y)`
         // which (0.5, 0.6) is a parameter to the function.
@@ -20383,7 +20439,14 @@ impl<'a> Parser<'a> {
             }
         }
 
-        if self.dialect.supports_explain_for_connection()
+        let for_schema = if dialect_of!(self is MySqlDialect)
+            && describe_alias == DescribeAlias::Explain
+            && (self.parse_keywords(&[Keyword::FOR, Keyword::SCHEMA])
+                || self.parse_keywords(&[Keyword::FOR, Keyword::DATABASE]))
+        {
+            Some(self.parse_identifier()?)
+        } else { None };
+        if for_schema.is_none() && self.dialect.supports_explain_for_connection()
             && !verbose
             && !query_plan
             && !estimate
@@ -20464,6 +20527,7 @@ impl<'a> Parser<'a> {
                 verbose,
                 query_plan,
                 estimate,
+                for_schema,
                 statement: Box::new(statement),
                 format,
                 options,

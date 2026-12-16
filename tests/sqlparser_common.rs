@@ -5849,6 +5849,7 @@ fn run_explain_analyze(
     match dialect.verified_stmt(query) {
         Statement::Explain {
             describe_alias: _,
+            for_schema: None,
             analyze,
             verbose,
             query_plan,
