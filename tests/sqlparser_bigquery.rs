@@ -984,6 +984,7 @@ fn parse_typed_struct_syntax_bigquery() {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::JSON,
                 value: ValueWithSpan {
+                    mysql_plan_slot: None,
                     value: Value::SingleQuotedString(
                         r#"{"class" : {"students" : [{"name" : "Jane"}]}}"#.into()
                     ),
@@ -1021,6 +1022,7 @@ fn parse_typed_struct_syntax_bigquery() {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::Timestamp(None, TimezoneInfo::None),
                 value: ValueWithSpan {
+                    mysql_plan_slot: None,
                     value: Value::SingleQuotedString(
                         "2008-12-25 15:30:00 America/Los_Angeles".into()
                     ),
@@ -1314,6 +1316,7 @@ fn parse_typed_struct_syntax_bigquery_and_generic() {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::JSON,
                 value: ValueWithSpan {
+                    mysql_plan_slot: None,
                     value: Value::SingleQuotedString(
                         r#"{"class" : {"students" : [{"name" : "Jane"}]}}"#.into()
                     ),
@@ -1351,6 +1354,7 @@ fn parse_typed_struct_syntax_bigquery_and_generic() {
             values: vec![Expr::TypedString(TypedString {
                 data_type: DataType::Timestamp(None, TimezoneInfo::None),
                 value: ValueWithSpan {
+                    mysql_plan_slot: None,
                     value: Value::SingleQuotedString(
                         "2008-12-25 15:30:00 America/Los_Angeles".into()
                     ),

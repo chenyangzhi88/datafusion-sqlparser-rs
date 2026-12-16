@@ -2864,6 +2864,7 @@ fn parse_update_with_joins() {
             order_by: _,
             limit: None,
             optimizer_hints,
+            low_priority: false,
             update_token: _,
             output: _,
         }) if optimizer_hints.is_empty() => {
@@ -4845,6 +4846,7 @@ fn parse_drop_index() {
     let sql = "DROP INDEX idx_name ON table_name";
     match mysql().verified_stmt(sql) {
         Statement::Drop {
+            alter_options: _,
             object_type,
             if_exists,
             names,
@@ -5189,13 +5191,13 @@ fn mysql_check_alter_has_typed_identity_and_native_enforcement_syntax() {
         "ALTER TABLE t DROP CHECK IF EXISTS ck",
         "ALTER TABLE t DROP CHECK ck CASCADE",
         "ALTER TABLE t DROP CONSTRAINT IF EXISTS ck",
-        "ALTER TABLE t DROP CONSTRAINT ck RESTRICT",
         "ALTER TABLE t ALTER CHECK ck",
         "ALTER TABLE t ALTER CONSTRAINT ck DEFERRABLE",
         "ALTER TABLE t ALTER CHECK ck NOT",
     ] {
         assert!(mysql().parse_sql_statements(sql).is_err(), "{sql}");
     }
+    mysql().verified_stmt("ALTER TABLE t DROP CONSTRAINT ck RESTRICT");
     // The default/shared dialect keeps its pre-existing generic clause.
     let statements = test_utils::TestedDialects::new(vec![Box::new(GenericDialect {})])
         .parse_sql_statements("ALTER TABLE t DROP CONSTRAINT IF EXISTS ck CASCADE")

@@ -4730,7 +4730,7 @@ fn malformed_mysql_statement_corpus_is_rejected() {
 
     for sql in [
         "RENAME TABLE a TO b, c",
-        "DELETE QUICK LOW_PRIORITY FROM t",
+        "DELETE QUICK LOW_PRIORITY QUICK FROM t",
         "DELETE IGNORE IGNORE FROM t",
         "SET GLOBAL TRANSACTION SNAPSHOT 'x'",
         "ALTER DATABASE db DEFAULT CHARACTER SET",
@@ -5496,5 +5496,45 @@ fn set_transaction_scope_is_a_dialect_capability_independent_of_mysql_type_ident
                 [Statement::Set(Set::SetTransaction { session: true, .. })]
             ));
         }
+    }
+}
+
+#[test]
+fn mysql_oltp_clause_combinations() {
+    for sql in [
+        "DELETE QUICK LOW_PRIORITY FROM t",
+        "DELETE IGNORE QUICK LOW_PRIORITY FROM t",
+        "UPDATE IGNORE LOW_PRIORITY t SET a=1",
+        "UPDATE LOW_PRIORITY IGNORE t SET a=1",
+        "INSERT INTO t PARTITION (p0,p1) (a,b) VALUES (1,2)",
+        "REPLACE INTO t PARTITION (p1) (a) VALUES (2)",
+        "SELECT * FROM t LOCK IN SHARE MODE",
+        "COMMIT AND NO CHAIN RELEASE",
+        "ROLLBACK AND CHAIN NO RELEASE",
+        "UNLOCK TABLE",
+        "CREATE SCHEMA s DEFAULT ENCRYPTION='Y'",
+        "ALTER DATABASE s ENCRYPTION='n'",
+        "DROP INDEX i ON t ALGORITHM=INPLACE LOCK=NONE",
+        "CREATE INDEX i USING BTREE ON t(a) KEY_BLOCK_SIZE=4",
+        "ALTER TABLE t ENABLE KEYS, FORCE, ORDER BY a DESC,b",
+        "ALTER TABLE t ADD COLUMN v INT AS (a+1), WITHOUT VALIDATION",
+        "ALTER TABLE t COMMENT 'a' ROW_FORMAT=DYNAMIC COMMENT 'b' STATS_PERSISTENT=DEFAULT",
+    ] {
+        let _ = parse_one(sql);
+    }
+    assert_eq!(parse_one("SELECT * FROM t LOCK IN SHARE MODE").to_string(), "SELECT * FROM t FOR SHARE");
+    let partition = parse_one("INSERT INTO t PARTITION (p0) (a, b) VALUES (1, 2)");
+    assert_eq!(partition.to_string(), "INSERT INTO t PARTITION (p0) (a, b) VALUES (1, 2)");
+    let rendered = parse_one("ALTER TABLE t COMMENT 'a' COMMENT 'b'").to_string();
+    assert!(rendered.contains("'b'") && !rendered.contains("'a'"));
+    for sql in [
+        "UPDATE LOW_PRIORITY LOW_PRIORITY t SET a=1",
+        "UPDATE IGNORE IGNORE t SET a=1",
+        "COMMIT AND CHAIN RELEASE",
+        "SELECT * FROM t LOCK IN SHARE",
+        "DROP INDEX i ON t ALGORITHM=BAD",
+        "CREATE INDEX i ON t(a) KEY_BLOCK_SIZE=-1",
+    ] {
+        assert!(crate::parser::Parser::parse_sql(&crate::dialect::MySqlDialect {}, sql).is_err(), "{sql}");
     }
 }

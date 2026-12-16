@@ -1583,7 +1583,15 @@ pub struct RowsFromItem {
 
 impl fmt::Display for RowsFromItem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", self.factor)?;
+        // ROWS FROM implicitly allows lateral references for each function.
+        // LATERAL itself belongs to the enclosing relation.
+        if let TableFactor::Function {
+            name, args, with_ordinality: false, alias: None, ..
+        } = self.factor.as_ref() {
+            write!(f, "{name}({})", display_comma_separated(args))?;
+        } else {
+            write!(f, "{}", self.factor)?;
+        }
         if !self.columns.is_empty() {
             write!(f, " AS ({})", display_comma_separated(&self.columns))?;
         }

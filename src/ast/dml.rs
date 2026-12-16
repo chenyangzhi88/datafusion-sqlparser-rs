@@ -135,7 +135,9 @@ pub struct Insert {
     /// MySQL `INSERT INTO ... SET`
     /// See: <https://dev.mysql.com/doc/refman/8.4/en/insert.html>
     pub assignments: Vec<Assignment>,
-    /// partitioned insert (Hive)
+    /// Whether PARTITION precedes the target columns, as in MySQL.
+    pub partition_before_columns: bool,
+    /// Partition selection (Hive or MySQL).
     pub partitioned: Option<Vec<Expr>>,
     /// Columns defined after PARTITION
     pub after_columns: Vec<Ident>,
@@ -255,6 +257,16 @@ impl Display for Insert {
             }
         }
 
+        let write_partition = |f: &mut fmt::Formatter<'_>| -> fmt::Result {
+            if let Some(parts) = self.partitioned.as_ref().filter(|parts| !parts.is_empty()) {
+                write!(f, "PARTITION ({})", display_comma_separated(parts))?;
+                SpaceOrNewline.fmt(f)?;
+            }
+            Ok(())
+        };
+        if self.partition_before_columns {
+            write_partition(f)?;
+        }
         if !self.columns.is_empty() {
             write!(f, "({})", display_comma_separated(&self.columns))?;
             SpaceOrNewline.fmt(f)?;
@@ -265,11 +277,8 @@ impl Display for Insert {
             SpaceOrNewline.fmt(f)?;
         }
 
-        if let Some(ref parts) = self.partitioned {
-            if !parts.is_empty() {
-                write!(f, "PARTITION ({})", display_comma_separated(parts))?;
-                SpaceOrNewline.fmt(f)?;
-            }
+        if !self.partition_before_columns {
+            write_partition(f)?;
         }
 
         if !self.after_columns.is_empty() {
@@ -470,6 +479,8 @@ impl Delete {
 pub struct Update {
     /// Token for the `UPDATE` keyword
     pub update_token: AttachedToken,
+    /// MySQL LOW_PRIORITY table scheduling modifier.
+    pub low_priority: bool,
     /// Query optimizer hints
     ///
     /// [MySQL](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html)
@@ -507,9 +518,16 @@ impl Display for Update {
             hint.fmt(f)?;
         }
         f.write_str(" ")?;
+        if self.low_priority {
+            f.write_str("LOW_PRIORITY ")?;
+        }
         if let Some(or) = &self.or {
-            or.fmt(f)?;
-            f.write_str(" ")?;
+            if self.low_priority && *or == SqliteOnConflict::Ignore {
+                f.write_str("IGNORE ")?;
+            } else {
+                or.fmt(f)?;
+                f.write_str(" ")?;
+            }
         }
         PostgresDmlTarget(&self.table, self.postgres_target_inheritance).fmt(f)?;
         if let Some(UpdateTableFromKind::BeforeSet(from)) = &self.from {

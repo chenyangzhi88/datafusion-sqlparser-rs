@@ -8467,6 +8467,7 @@ impl<'a> Parser<'a> {
         // <https://dev.mysql.com/doc/refman/8.4/en/create-database.html>
         let mut default_charset = None;
         let mut default_collation = None;
+        let mut default_encryption = None;
         loop {
             let has_default = self.parse_keyword(Keyword::DEFAULT);
             if default_charset.is_none() && self.parse_keywords(&[Keyword::CHARACTER, Keyword::SET])
@@ -8481,6 +8482,8 @@ impl<'a> Parser<'a> {
                 let collation = self.parse_mysql_character_identifier()?;
                 self.mysql_collation_identifier_condition(&collation);
                 default_collation = Some(collation.value);
+            } else if dialect_of!(self is MySqlDialect) && self.parse_keyword(Keyword::ENCRYPTION) {
+                default_encryption = Some(self.parse_mysql_encryption()?);
             } else if has_default {
                 // DEFAULT keyword not followed by CHARACTER SET, CHARSET, or COLLATE
                 self.prev_token();
@@ -8508,6 +8511,7 @@ impl<'a> Parser<'a> {
             comment: None,
             default_charset,
             default_collation,
+            default_encryption,
             catalog_sync: None,
             catalog_sync_namespace_mode: None,
             catalog_sync_namespace_flatten_delimiter: None,
@@ -11074,7 +11078,14 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let mut alter_options = Vec::new();
+        if dialect_of!(self is MySqlDialect) && object_type == ObjectType::Index && table.is_some() {
+            while self.peek_one_of_keywords(&[Keyword::ALGORITHM, Keyword::LOCK]).is_some() {
+                alter_options.push(self.parse_alter_table_operation()?);
+            }
+        }
         Ok(Statement::Drop {
+            alter_options,
             object_type,
             concurrently,
             if_exists,
@@ -12885,6 +12896,20 @@ impl<'a> Parser<'a> {
 
         let _ = self.consume_token(&Token::Eq);
 
+        if dialect_of!(self is MySqlDialect) && self.peek_keyword(Keyword::DEFAULT)
+            && matches!(key.value.as_str(), "ROW_FORMAT" | "STATS_AUTO_RECALC" | "STATS_PERSISTENT" | "STATS_SAMPLE_PAGES" | "PACK_KEYS")
+        {
+            self.expect_keyword_is(Keyword::DEFAULT)?;
+            return Ok(Some(SqlOption::KeyValue { key, value: Expr::Identifier(Ident::new("DEFAULT")) }));
+        }
+        if dialect_of!(self is MySqlDialect) && matches!(key.value.as_str(), "COMPRESSION" | "ENCRYPTION")
+            && matches!(self.peek_token_ref().token, Token::MySqlText(_))
+        {
+            return Ok(Some(SqlOption::KeyValue {
+                key,
+                value: Expr::Value(self.parse_mysql_system_value(false)?),
+            }));
+        }
         if key.value == "ENGINE_ATTRIBUTE" || key.value == "SECONDARY_ENGINE_ATTRIBUTE" {
             return Ok(Some(SqlOption::KeyValue {
                 key,
@@ -14235,6 +14260,9 @@ impl<'a> Parser<'a> {
                 secondary,
                 value: self.parse_mysql_json_attribute()?,
             }))
+        } else if dialect_of!(self is MySqlDialect) && self.parse_keyword(Keyword::KEY_BLOCK_SIZE) {
+            let _ = self.consume_token(&Token::Eq);
+            Ok(Some(IndexOption::KeyBlockSize(self.parse_literal_uint()?)))
         } else if let Some(index_type) = self.parse_optional_using_then_index_type()? {
             Ok(Some(IndexOption::Using(index_type)))
         } else if self.parse_keyword(Keyword::COMMENT) {
@@ -14950,6 +14978,26 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn mysql_plain_alter_option(&mut self) -> bool {
+        self.peek_one_of_keywords(&[
+            Keyword::ROW_FORMAT, Keyword::KEY_BLOCK_SIZE, Keyword::STATS_PERSISTENT,
+            Keyword::STATS_AUTO_RECALC, Keyword::STATS_SAMPLE_PAGES, Keyword::CHECKSUM,
+            Keyword::COMPRESSION, Keyword::ENCRYPTION, Keyword::AVG_ROW_LENGTH,
+            Keyword::MAX_ROWS, Keyword::MIN_ROWS, Keyword::PACK_KEYS, Keyword::DELAY_KEY_WRITE,
+            Keyword::AUTO_INCREMENT, Keyword::COLLATE,
+        ]).is_some() || self.peek_mysql_words(&["START", "TRANSACTION"])
+            || self.peek_mysql_words(&["DEFAULT", "COLLATE"])
+    }
+
+    fn mysql_table_option_start(&mut self) -> bool {
+        self.mysql_plain_alter_option()
+            || self.peek_one_of_keywords(&[Keyword::ENGINE, Keyword::COMMENT, Keyword::CHARSET,
+                Keyword::ENGINE_ATTRIBUTE, Keyword::SECONDARY_ENGINE_ATTRIBUTE]).is_some()
+            || self.peek_mysql_words(&["CHARACTER", "SET"])
+            || self.peek_mysql_words(&["DEFAULT", "CHARACTER", "SET"])
+            || self.peek_mysql_words(&["DEFAULT", "CHARSET"])
+    }
+
     fn parse_mysql_alter_table_operation(
         &mut self,
     ) -> Result<Option<AlterTableOperation>, ParserError> {
@@ -14970,6 +15018,47 @@ impl<'a> Parser<'a> {
             let mut options = Vec::new();
             self.mysql_source_push(&mut options, SqlOption::KeyValue { key, value })?;
             AlterTableSetOperation::Options(options)
+        } else if self.mysql_plain_alter_option() && !self.peek_keyword(Keyword::AUTO_INCREMENT) {
+            let Some(option) = self.parse_plain_option()? else {
+                return self.expected_ref("MySQL table option", self.peek_token_ref());
+            };
+            AlterTableSetOperation::MySqlTableOption(option)
+        } else if self.parse_keywords(&[Keyword::ENABLE, Keyword::KEYS]) {
+            AlterTableSetOperation::MySqlKeys(true)
+        } else if self.parse_keywords(&[Keyword::DISABLE, Keyword::KEYS]) {
+            AlterTableSetOperation::MySqlKeys(false)
+        } else if self.parse_keyword(Keyword::FORCE) {
+            AlterTableSetOperation::MySqlForce
+        } else if self.peek_mysql_words(&["WITH", "VALIDATION"])
+            || self.peek_mysql_words(&["WITHOUT", "VALIDATION"])
+        {
+            let validate = self.parse_keyword(Keyword::WITH);
+            if !validate {
+                self.expect_keyword_is(Keyword::WITHOUT)?;
+            }
+            self.parse_mysql_word("VALIDATION");
+            AlterTableSetOperation::MySqlValidation(validate)
+        } else if self.parse_keywords(&[Keyword::ORDER, Keyword::BY]) {
+            let mut columns = Vec::new();
+            loop {
+                let column = self.parse_identifier()?;
+                let asc = self.parse_asc_desc();
+                let mut order = OrderByExpr::from(column);
+                order.options.asc = asc;
+                columns.push(order);
+                if !self.consume_token(&Token::Comma) {
+                    break;
+                }
+                if self.mysql_table_option_start() || self.peek_one_of_keywords(&[
+                    Keyword::ADD, Keyword::DROP, Keyword::MODIFY, Keyword::CHANGE,
+                    Keyword::RENAME, Keyword::ALTER, Keyword::ALGORITHM, Keyword::LOCK,
+                    Keyword::ENABLE, Keyword::DISABLE, Keyword::FORCE, Keyword::WITH, Keyword::WITHOUT
+                ]).is_some() {
+                    self.prev_token();
+                    break;
+                }
+            }
+            AlterTableSetOperation::MySqlOrderBy(columns)
         } else if self.peek_mysql_words(&["ADD", "PARTITION"]) {
             self.expect_keywords(&[Keyword::ADD, Keyword::PARTITION])?;
             if self.parse_keyword(Keyword::PARTITIONS) {
@@ -15327,7 +15416,7 @@ impl<'a> Parser<'a> {
                 let if_exists = !self.dialect.supports_check_constraint_enforcement()
                     && self.parse_keywords(&[Keyword::IF, Keyword::EXISTS]);
                 let name = self.parse_identifier()?;
-                let drop_behavior = if self.dialect.supports_check_constraint_enforcement() {
+                let drop_behavior = if self.dialect.supports_check_constraint_enforcement() && !dialect_of!(self is MySqlDialect) {
                     None
                 } else {
                     self.parse_optional_drop_behavior()
@@ -16112,6 +16201,7 @@ impl<'a> Parser<'a> {
         let mut operations = Vec::new();
         let mut comment = None;
         loop {
+            let mysql_option = dialect_of!(self is MySqlDialect) && self.mysql_table_option_start();
             if dialect_of!(self is MySqlDialect | GenericDialect)
                 && (self.peek_keyword(Keyword::ENGINE_ATTRIBUTE)
                     || self.peek_keyword(Keyword::SECONDARY_ENGINE_ATTRIBUTE))
@@ -16130,7 +16220,7 @@ impl<'a> Parser<'a> {
             } else if dialect_of!(self is MySqlDialect | GenericDialect)
                 && self.peek_keyword(Keyword::COMMENT)
             {
-                if comment.is_some() {
+                if comment.is_some() && !dialect_of!(self is MySqlDialect) {
                     return self
                         .expected_ref("a single COMMENT table option", self.peek_token_ref());
                 }
@@ -16202,6 +16292,9 @@ impl<'a> Parser<'a> {
                     }
                     break;
                 }
+            }
+            if mysql_option && self.mysql_table_option_start() {
+                continue;
             }
             if matches!(
                 operations.last(),
@@ -16823,6 +16916,16 @@ impl<'a> Parser<'a> {
         }))
     }
 
+    fn parse_mysql_encryption(&mut self) -> Result<ValueWithSpan, ParserError> {
+        let _ = self.consume_token(&Token::Eq);
+        if matches!(self.peek_token_ref().token, Token::MySqlText(_)) {
+            self.parse_mysql_system_value(false)
+        } else {
+            let span = self.peek_token_ref().span;
+            Ok(Value::SingleQuotedString(self.parse_literal_string()?).with_span(span))
+        }
+    }
+
     /// Parse MySQL `ALTER DATABASE|SCHEMA` options as a typed schema
     /// statement. The executor can distinguish this from portable schema
     /// options through `AlterSchemaSetOperation`.
@@ -16847,6 +16950,7 @@ impl<'a> Parser<'a> {
         let mut character_set = None;
         let mut collation = None;
         let mut read_only = None;
+        let mut encryption = None;
 
         loop {
             if self.peek_mysql_words(&["DEFAULT", "CHARACTER", "SET"])
@@ -16881,6 +16985,10 @@ impl<'a> Parser<'a> {
                 let name = self.parse_mysql_character_identifier()?;
                 self.mysql_collation_identifier_condition(&name);
                 collation = Some(name);
+            } else if self.parse_keywords(&[Keyword::DEFAULT, Keyword::ENCRYPTION])
+                || self.parse_keyword(Keyword::ENCRYPTION)
+            {
+                encryption = Some(self.parse_mysql_encryption()?);
             } else if self.parse_keywords(&[Keyword::READ, Keyword::ONLY]) {
                 let _ = self.consume_token(&Token::Eq);
                 let value = if self.parse_keyword(Keyword::DEFAULT) {
@@ -16907,7 +17015,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        if character_set.is_none() && collation.is_none() && read_only.is_none() {
+        if character_set.is_none() && collation.is_none() && read_only.is_none() && encryption.is_none() {
             return self.expected_ref(
                 "READ ONLY, DEFAULT CHARACTER SET or DEFAULT COLLATE after ALTER DATABASE",
                 self.peek_token_ref(),
@@ -16922,6 +17030,7 @@ impl<'a> Parser<'a> {
                     character_set,
                     collation,
                     read_only,
+                    encryption,
                 },
             }],
         }))
@@ -20059,34 +20168,25 @@ impl<'a> Parser<'a> {
     pub fn parse_delete(&mut self, delete_token: TokenWithSpan) -> Result<Statement, ParserError> {
         let mut optimizer_hints = self.maybe_parse_optimizer_hints()?;
         if dialect_of!(self is MySqlDialect) {
-            for (present, modifier) in [
-                (
-                    self.parse_keyword(Keyword::LOW_PRIORITY),
-                    MySqlDeleteModifier::LowPriority,
-                ),
-                (self.parse_mysql_word("QUICK"), MySqlDeleteModifier::Quick),
-                (
-                    self.parse_keyword(Keyword::IGNORE),
-                    MySqlDeleteModifier::Ignore,
-                ),
-            ] {
-                if present {
-                    optimizer_hints.push(OptimizerHint {
-                        prefix: String::new(),
-                        text: String::new(),
-                        style: OptimizerHintStyle::MySqlDeleteModifier(modifier),
-                    });
+            loop {
+                let modifier = if self.parse_keyword(Keyword::LOW_PRIORITY) {
+                    MySqlDeleteModifier::LowPriority
+                } else if self.parse_mysql_word("QUICK") {
+                    MySqlDeleteModifier::Quick
+                } else if self.parse_keyword(Keyword::IGNORE) {
+                    MySqlDeleteModifier::Ignore
+                } else {
+                    break;
+                };
+                let style = OptimizerHintStyle::MySqlDeleteModifier(modifier);
+                if optimizer_hints.iter().any(|hint| hint.style == style) {
+                    return self.expected_ref("distinct DELETE modifiers", self.peek_token_ref());
                 }
-            }
-            if self
-                .peek_one_of_keywords(&[Keyword::LOW_PRIORITY, Keyword::IGNORE])
-                .is_some()
-                || self.peek_mysql_words(&["QUICK"])
-            {
-                return self.expected_ref(
-                    "DELETE modifiers in LOW_PRIORITY QUICK IGNORE order",
-                    self.peek_token_ref(),
-                );
+                optimizer_hints.push(OptimizerHint {
+                    prefix: String::new(),
+                    text: String::new(),
+                    style,
+                });
             }
         }
         let (tables, with_from_keyword) = if !self.parse_keyword(Keyword::FROM) {
@@ -20495,7 +20595,16 @@ impl<'a> Parser<'a> {
             }
             let mut for_clause = None;
             let mut locks = Vec::new();
-            while self.parse_keyword(Keyword::FOR) {
+            loop {
+                if dialect_of!(self is MySqlDialect)
+                    && self.parse_keywords(&[Keyword::LOCK, Keyword::IN, Keyword::SHARE, Keyword::MODE])
+                {
+                    locks.push(LockClause { lock_type: LockType::Share, of: None, nonblock: None });
+                    continue;
+                }
+                if !self.parse_keyword(Keyword::FOR) {
+                    break;
+                }
                 if let Some(parsed_for_clause) = self.parse_for_clause()? {
                     for_clause = Some(parsed_for_clause);
                     break;
@@ -25297,12 +25406,17 @@ impl<'a> Parser<'a> {
                 (vec![], None, vec![], None, None, vec![])
             } else {
                 let (columns, partitioned, after_columns) = if !self.peek_subquery_start() {
+                    let mysql_partition = if is_mysql {
+                        self.parse_insert_partition()?
+                    } else {
+                        None
+                    };
                     let columns =
                         self.parse_parenthesized_column_list_inner(Optional, is_mysql, |parser| {
                             parser.parse_insert_target_column()
                         })?;
 
-                    let partitioned = self.parse_insert_partition()?;
+                    let partitioned = if is_mysql { mysql_partition } else { self.parse_insert_partition()? };
                     // Hive allows you to specify columns after partitions as well if you want.
                     let after_columns = if dialect_of!(self is HiveDialect) {
                         self.parse_parenthesized_column_list(Optional, false)?
@@ -25457,6 +25571,7 @@ impl<'a> Parser<'a> {
                 into,
                 overwrite,
                 overriding,
+                partition_before_columns: is_mysql && partitioned.is_some(),
                 partitioned,
                 columns,
                 after_columns,
@@ -25669,6 +25784,8 @@ impl<'a> Parser<'a> {
     /// Parse an `UPDATE` statement after its `UPDATE` token has been consumed.
     pub fn parse_update(&mut self, update_token: TokenWithSpan) -> Result<Statement, ParserError> {
         let optimizer_hints = self.maybe_parse_optimizer_hints()?;
+        let mysql = dialect_of!(self is MySqlDialect);
+        let mut low_priority = mysql && self.parse_keyword(Keyword::LOW_PRIORITY);
         let or = if dialect_of!(self is MySqlDialect | GenericDialect)
             && self.parse_keyword(Keyword::IGNORE)
         {
@@ -25676,6 +25793,14 @@ impl<'a> Parser<'a> {
         } else {
             self.parse_conflict_clause()
         };
+        if mysql {
+            if !low_priority && or == Some(SqliteOnConflict::Ignore) {
+                low_priority = self.parse_keyword(Keyword::LOW_PRIORITY);
+            }
+            if self.peek_one_of_keywords(&[Keyword::IGNORE, Keyword::LOW_PRIORITY]).is_some() {
+                return self.expected_ref("distinct UPDATE modifiers", self.peek_token_ref());
+            }
+        }
         let (mut table, postgres_target_inheritance) = if dialect_of!(self is PostgreSqlDialect) {
             self.parse_postgres_dml_target()?
         } else {
@@ -25746,6 +25871,7 @@ impl<'a> Parser<'a> {
         };
         Ok(Update {
             update_token: update_token.into(),
+            low_priority,
             optimizer_hints,
             table,
             postgres_target_inheritance,
@@ -27231,6 +27357,18 @@ impl<'a> Parser<'a> {
         if self.parse_keyword(Keyword::AND) {
             let no = self.parse_keyword(Keyword::NO);
             self.expect_keyword_is(Keyword::CHAIN)?;
+            if dialect_of!(self is MySqlDialect) {
+                if self.parse_keywords(&[Keyword::NO, Keyword::RELEASE]) {
+                    return Ok(if no {
+                        TransactionCompletion::NoChainNoRelease
+                    } else {
+                        TransactionCompletion::ChainNoRelease
+                    });
+                }
+                if no && self.parse_keyword(Keyword::RELEASE) {
+                    return Ok(TransactionCompletion::NoChainRelease);
+                }
+            }
             Ok(if no {
                 TransactionCompletion::NoChain
             } else {

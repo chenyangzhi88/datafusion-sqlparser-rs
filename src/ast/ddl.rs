@@ -696,6 +696,16 @@ pub enum AlterTableSetOperation {
     },
     /// MySQL logical partition metadata operation.
     MySqlPartition(MySqlPartitionMaintenance),
+    /// MySQL ENABLE or DISABLE KEYS.
+    MySqlKeys(bool),
+    /// MySQL physical row ordering request.
+    MySqlOrderBy(Vec<OrderByExpr>),
+    /// MySQL explicit rebuild.
+    MySqlForce,
+    /// MySQL WITH or WITHOUT VALIDATION.
+    MySqlValidation(bool),
+    /// Plain MySQL table option shared with CREATE TABLE.
+    MySqlTableOption(SqlOption),
 }
 
 impl AlterTableSetOperation {
@@ -743,6 +753,11 @@ impl fmt::Display for AlterTableSetOperation {
                 Ok(())
             }
             Self::MySqlPartition(operation) => operation.fmt(f),
+            Self::MySqlKeys(enabled) => f.write_str(if *enabled { "ENABLE KEYS" } else { "DISABLE KEYS" }),
+            Self::MySqlOrderBy(columns) => write!(f, "ORDER BY {}", display_comma_separated(columns)),
+            Self::MySqlForce => f.write_str("FORCE"),
+            Self::MySqlValidation(validate) => f.write_str(if *validate { "WITH VALIDATION" } else { "WITHOUT VALIDATION" }),
+            Self::MySqlTableOption(option) => option.fmt(f),
         }
     }
 }
@@ -2283,6 +2298,8 @@ impl fmt::Display for IndexType {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
 pub enum IndexOption {
+    /// MySQL requested key block size in KiB.
+    KeyBlockSize(u64),
     /// Native JSON declaration metadata, not storage engine capability.
     EngineAttribute {
         /// Whether this declares SECONDARY_ENGINE_ATTRIBUTE rather than ENGINE_ATTRIBUTE.
@@ -2309,6 +2326,7 @@ pub enum IndexOption {
 impl fmt::Display for IndexOption {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
+            Self::KeyBlockSize(size) => write!(f, "KEY_BLOCK_SIZE = {size}"),
             Self::EngineAttribute { secondary, value } => write!(
                 f,
                 "{}ENGINE_ATTRIBUTE={value}",
@@ -5342,6 +5360,8 @@ pub enum AlterSchemaSetOperation {
         collation: Option<Ident>,
         /// Explicit READ ONLY clause, normalized to false for 0 or DEFAULT.
         read_only: Option<bool>,
+        /// Explicit MySQL database encryption default.
+        encryption: Option<ValueWithSpan>,
     },
 }
 
@@ -5366,6 +5386,7 @@ impl fmt::Display for AlterSchemaSetOperation {
                 character_set,
                 collation,
                 read_only,
+                encryption,
             } => {
                 if let Some(character_set) = character_set {
                     write!(f, "DEFAULT CHARACTER SET = {character_set}")?;
@@ -5376,8 +5397,14 @@ impl fmt::Display for AlterSchemaSetOperation {
                     }
                     write!(f, "DEFAULT COLLATE = {collation}")?;
                 }
-                if let Some(read_only) = read_only {
+                if let Some(encryption) = encryption {
                     if character_set.is_some() || collation.is_some() {
+                        f.write_str(" ")?;
+                    }
+                    write!(f, "DEFAULT ENCRYPTION = {encryption}")?;
+                }
+                if let Some(read_only) = read_only {
+                    if encryption.is_some() || character_set.is_some() || collation.is_some() {
                         f.write_str(" ")?;
                     }
                     write!(f, "READ ONLY = {}", u8::from(*read_only))?;

@@ -291,7 +291,9 @@ impl Dialect for MySqlDialect {
             || parser.parse_keywords(&[Keyword::LOCK, Keyword::TABLE])
         {
             Some(parse_lock_tables(parser))
-        } else if parser.parse_keywords(&[Keyword::UNLOCK, Keyword::TABLES]) {
+        } else if parser.parse_keywords(&[Keyword::UNLOCK, Keyword::TABLES])
+            || parser.parse_keywords(&[Keyword::UNLOCK, Keyword::TABLE])
+        {
             Some(parse_unlock_tables(parser))
         } else {
             None
@@ -331,6 +333,7 @@ impl Dialect for MySqlDialect {
     fn is_table_factor_alias(&self, explicit: bool, kw: &Keyword, _parser: &mut Parser) -> bool {
         explicit
             || (!keywords::RESERVED_FOR_TABLE_ALIAS.contains(kw)
+                && *kw != Keyword::LOCK
                 && !RESERVED_FOR_TABLE_ALIAS_MYSQL.contains(kw))
     }
 

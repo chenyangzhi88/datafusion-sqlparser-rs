@@ -93,6 +93,8 @@ pub struct CreateDatabaseBuilder {
     ///
     /// <https://dev.mysql.com/doc/refman/8.4/en/create-database.html>
     pub default_collation: Option<String>,
+    /// Explicit MySQL default encryption.
+    pub default_encryption: Option<crate::ast::ValueWithSpan>,
     /// Optional catalog sync configuration.
     pub catalog_sync: Option<String>,
     /// Optional catalog sync namespace mode.
@@ -130,6 +132,7 @@ impl CreateDatabaseBuilder {
             comment: None,
             default_charset: None,
             default_collation: None,
+            default_encryption: None,
             catalog_sync: None,
             catalog_sync_namespace_mode: None,
             catalog_sync_namespace_flatten_delimiter: None,
@@ -296,6 +299,7 @@ impl CreateDatabaseBuilder {
             comment: self.comment,
             default_charset: self.default_charset,
             default_collation: self.default_collation,
+            default_encryption: self.default_encryption,
             catalog_sync: self.catalog_sync,
             catalog_sync_namespace_mode: self.catalog_sync_namespace_mode,
             catalog_sync_namespace_flatten_delimiter: self.catalog_sync_namespace_flatten_delimiter,
@@ -328,6 +332,7 @@ impl TryFrom<Statement> for CreateDatabaseBuilder {
                 comment,
                 default_charset,
                 default_collation,
+                default_encryption,
                 catalog_sync,
                 catalog_sync_namespace_mode,
                 catalog_sync_namespace_flatten_delimiter,
@@ -351,6 +356,7 @@ impl TryFrom<Statement> for CreateDatabaseBuilder {
                 comment,
                 default_charset,
                 default_collation,
+                default_encryption,
                 catalog_sync,
                 catalog_sync_namespace_mode,
                 catalog_sync_namespace_flatten_delimiter,

@@ -504,6 +504,7 @@ fn parse_update_tuple_row_values() {
             output: None,
             order_by: vec![],
             limit: None,
+            low_priority: false,
             update_token: AttachedToken::empty()
         })
     );

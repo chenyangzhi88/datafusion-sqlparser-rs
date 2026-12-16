@@ -461,6 +461,7 @@ fn parse_update_set_from() {
         stmt,
         Statement::Update(Update {
             postgres_target_inheritance: PostgresTargetInheritance::Default,
+            low_priority: false,
             update_token: AttachedToken::empty(),
             optimizer_hints: vec![],
             table: TableWithJoins {
@@ -564,6 +565,7 @@ fn parse_update_with_table_alias() {
             order_by: _,
             limit: None,
             optimizer_hints,
+            low_priority: false,
             update_token: _,
             output: _,
         }) if optimizer_hints.is_empty() => {
@@ -4859,30 +4861,32 @@ fn parse_assert_message() {
 
 #[test]
 fn parse_create_schema() {
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
     let sql = "CREATE SCHEMA X";
 
-    match verified_stmt(sql) {
+    match common.verified_stmt(sql) {
         Statement::CreateSchema { schema_name, .. } => {
             assert_eq!(schema_name.to_string(), "X".to_owned())
         }
         _ => unreachable!(),
     }
 
-    verified_stmt(r#"CREATE SCHEMA a.b.c OPTIONS(key1 = 'value1', key2 = 'value2')"#);
-    verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a OPTIONS(key1 = 'value1')"#);
-    verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a OPTIONS()"#);
-    verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a DEFAULT COLLATE 'und:ci' OPTIONS()"#);
-    verified_stmt(r#"CREATE SCHEMA a.b.c WITH (key1 = 'value1', key2 = 'value2')"#);
-    verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a WITH (key1 = 'value1')"#);
-    verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a WITH ()"#);
-    verified_stmt(r#"CREATE SCHEMA a CLONE b"#);
+    common.verified_stmt(r#"CREATE SCHEMA a.b.c OPTIONS(key1 = 'value1', key2 = 'value2')"#);
+    common.verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a OPTIONS(key1 = 'value1')"#);
+    common.verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a OPTIONS()"#);
+    common.verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a DEFAULT COLLATE 'und:ci' OPTIONS()"#);
+    common.verified_stmt(r#"CREATE SCHEMA a.b.c WITH (key1 = 'value1', key2 = 'value2')"#);
+    common.verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a WITH (key1 = 'value1')"#);
+    common.verified_stmt(r#"CREATE SCHEMA IF NOT EXISTS a WITH ()"#);
+    common.verified_stmt(r#"CREATE SCHEMA a CLONE b"#);
 }
 
 #[test]
 fn parse_create_schema_with_authorization() {
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
     let sql = "CREATE SCHEMA AUTHORIZATION Y";
 
-    match verified_stmt(sql) {
+    match common.verified_stmt(sql) {
         Statement::CreateSchema { schema_name, .. } => {
             assert_eq!(schema_name.to_string(), "AUTHORIZATION Y".to_owned())
         }
@@ -4892,9 +4896,10 @@ fn parse_create_schema_with_authorization() {
 
 #[test]
 fn parse_create_schema_with_name_and_authorization() {
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
     let sql = "CREATE SCHEMA X AUTHORIZATION Y";
 
-    match verified_stmt(sql) {
+    match common.verified_stmt(sql) {
         Statement::CreateSchema { schema_name, .. } => {
             assert_eq!(schema_name.to_string(), "X AUTHORIZATION Y".to_owned())
         }
@@ -4945,6 +4950,7 @@ fn parse_create_table_as() {
 
 #[test]
 fn parse_create_table_as_table() {
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
     let sql1 = "CREATE TABLE new_table AS TABLE old_table";
 
     let expected_query1 = Box::new(Query {
@@ -4963,7 +4969,7 @@ fn parse_create_table_as_table() {
         pipe_operators: vec![],
     });
 
-    match verified_stmt(sql1) {
+    match common.verified_stmt(sql1) {
         Statement::CreateTable(CreateTable { query, name, .. }) => {
             assert_eq!(name, ObjectName::from(vec![Ident::new("new_table")]));
             assert_eq!(query.unwrap(), expected_query1);
@@ -4989,7 +4995,7 @@ fn parse_create_table_as_table() {
         pipe_operators: vec![],
     });
 
-    match verified_stmt(sql2) {
+    match common.verified_stmt(sql2) {
         Statement::CreateTable(CreateTable { query, name, .. }) => {
             assert_eq!(name, ObjectName::from(vec![Ident::new("new_table")]));
             assert_eq!(query.unwrap(), expected_query2);
@@ -6642,8 +6648,9 @@ fn parse_literal_time() {
 
 #[test]
 fn parse_literal_datetime() {
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
     let sql = "SELECT DATETIME '1999-01-01 01:23:34.45'";
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::Datetime(None),
@@ -6672,8 +6679,9 @@ fn parse_literal_timestamp_without_time_zone() {
 
 #[test]
 fn parse_literal_timestamp_with_time_zone() {
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
     let sql = "SELECT TIMESTAMPTZ '1999-01-01 01:23:34Z'";
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::Timestamp(None, TimezoneInfo::Tz),
@@ -6683,7 +6691,7 @@ fn parse_literal_timestamp_with_time_zone() {
         expr_from_projection(only(&select.projection)),
     );
 
-    one_statement_parses_to("SELECT TIMESTAMPTZ '1999-01-01 01:23:34Z'", sql);
+    common.one_statement_parses_to("SELECT TIMESTAMPTZ '1999-01-01 01:23:34Z'", sql);
 }
 
 #[test]
@@ -7276,6 +7284,7 @@ fn parse_at_timezone() {
 
 #[test]
 fn parse_json_keyword() {
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
     let sql = r#"SELECT JSON '{
   "id": 10,
   "type": "fruit",
@@ -7296,11 +7305,12 @@ fn parse_json_keyword() {
       ]
     }
 }'"#;
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::JSON,
             value: ValueWithSpan {
+                mysql_plan_slot: None,
                 value: Value::SingleQuotedString(
                     r#"{
   "id": 10,
@@ -7334,7 +7344,8 @@ fn parse_json_keyword() {
 
 #[test]
 fn parse_typed_strings() {
-    let expr = verified_expr(r#"JSON '{"foo":"bar"}'"#);
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
+    let expr = common.verified_expr(r#"JSON '{"foo":"bar"}'"#);
     assert_eq!(
         Expr::TypedString(TypedString {
             data_type: DataType::JSON,
@@ -7357,8 +7368,9 @@ fn parse_typed_strings() {
 
 #[test]
 fn parse_bignumeric_keyword() {
+    let common = all_dialects_except(|d| d.is::<MySqlDialect>());
     let sql = r#"SELECT BIGNUMERIC '0'"#;
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
@@ -7367,10 +7379,10 @@ fn parse_bignumeric_keyword() {
         }),
         expr_from_projection(only(&select.projection)),
     );
-    verified_stmt("SELECT BIGNUMERIC '0'");
+    common.verified_stmt("SELECT BIGNUMERIC '0'");
 
     let sql = r#"SELECT BIGNUMERIC '123456'"#;
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
@@ -7379,10 +7391,10 @@ fn parse_bignumeric_keyword() {
         }),
         expr_from_projection(only(&select.projection)),
     );
-    verified_stmt("SELECT BIGNUMERIC '123456'");
+    common.verified_stmt("SELECT BIGNUMERIC '123456'");
 
     let sql = r#"SELECT BIGNUMERIC '-3.14'"#;
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
@@ -7391,10 +7403,10 @@ fn parse_bignumeric_keyword() {
         }),
         expr_from_projection(only(&select.projection)),
     );
-    verified_stmt("SELECT BIGNUMERIC '-3.14'");
+    common.verified_stmt("SELECT BIGNUMERIC '-3.14'");
 
     let sql = r#"SELECT BIGNUMERIC '-0.54321'"#;
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
@@ -7403,10 +7415,10 @@ fn parse_bignumeric_keyword() {
         }),
         expr_from_projection(only(&select.projection)),
     );
-    verified_stmt("SELECT BIGNUMERIC '-0.54321'");
+    common.verified_stmt("SELECT BIGNUMERIC '-0.54321'");
 
     let sql = r#"SELECT BIGNUMERIC '1.23456e05'"#;
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
@@ -7415,10 +7427,10 @@ fn parse_bignumeric_keyword() {
         }),
         expr_from_projection(only(&select.projection)),
     );
-    verified_stmt("SELECT BIGNUMERIC '1.23456e05'");
+    common.verified_stmt("SELECT BIGNUMERIC '1.23456e05'");
 
     let sql = r#"SELECT BIGNUMERIC '-9.876e-3'"#;
-    let select = verified_only_select(sql);
+    let select = common.verified_only_select(sql);
     assert_eq!(
         &Expr::TypedString(TypedString {
             data_type: DataType::BigNumeric(ExactNumberInfo::None),
@@ -7427,7 +7439,7 @@ fn parse_bignumeric_keyword() {
         }),
         expr_from_projection(only(&select.projection)),
     );
-    verified_stmt("SELECT BIGNUMERIC '-9.876e-3'");
+    common.verified_stmt("SELECT BIGNUMERIC '-9.876e-3'");
 }
 
 #[test]
@@ -8839,6 +8851,7 @@ fn parse_create_view() {
     let sql = "CREATE VIEW myschema.myview AS SELECT foo FROM bar";
     match verified_stmt(sql) {
         Statement::CreateView(CreateView {
+            with_data: None,
             recursive: false,
             check_option: None,
             or_alter,
@@ -8960,6 +8973,7 @@ fn parse_create_view_temporary() {
     let sql = "CREATE TEMPORARY VIEW myschema.myview AS SELECT foo FROM bar";
     match verified_stmt(sql) {
         Statement::CreateView(CreateView {
+            with_data: None,
             recursive: false,
             check_option: None,
             or_alter,
@@ -9004,6 +9018,7 @@ fn parse_create_or_replace_view() {
     let sql = "CREATE OR REPLACE VIEW v AS SELECT 1";
     match verified_stmt(sql) {
         Statement::CreateView(CreateView {
+            with_data: None,
             recursive: false,
             check_option: None,
             or_alter,
@@ -9052,6 +9067,7 @@ fn parse_create_or_replace_materialized_view() {
     let sql = "CREATE OR REPLACE MATERIALIZED VIEW v AS SELECT 1";
     match verified_stmt(sql) {
         Statement::CreateView(CreateView {
+            with_data: None,
             recursive: false,
             check_option: None,
             or_alter,
@@ -9096,6 +9112,7 @@ fn parse_create_materialized_view() {
     let sql = "CREATE MATERIALIZED VIEW myschema.myview AS SELECT foo FROM bar";
     match verified_stmt(sql) {
         Statement::CreateView(CreateView {
+            with_data: None,
             recursive: false,
             check_option: None,
             or_alter,
@@ -9140,6 +9157,7 @@ fn parse_create_materialized_view_with_cluster_by() {
     let sql = "CREATE MATERIALIZED VIEW myschema.myview CLUSTER BY (foo) AS SELECT foo FROM bar";
     match verified_stmt(sql) {
         Statement::CreateView(CreateView {
+            with_data: None,
             recursive: false,
             check_option: None,
             or_alter,
@@ -20705,5 +20723,29 @@ fn parse_create_procedure_with_parameter_modes_postgres_sql_body() {
             );
         }
         _ => unreachable!(),
+    }
+}
+
+
+#[test]
+fn mysql_schema_table_query_and_literal_aliases() {
+    let mysql = TestedDialects::new(vec![Box::new(MySqlDialect {})]);
+    assert!(matches!(
+        mysql.parse_sql_statements("CREATE SCHEMA X").expect("schema").as_slice(),
+        [Statement::CreateDatabase { db_name, .. }] if db_name.to_string() == "X"
+    ));
+    for sql in ["CREATE SCHEMA AUTHORIZATION Y", "CREATE SCHEMA X AUTHORIZATION Y"] {
+        assert!(mysql.parse_sql_statements(sql).is_err());
+    }
+    for table in ["old_table", "schema_name.old_table"] {
+        let sql = format!("CREATE TABLE new_table AS TABLE {table}");
+        mysql.one_statement_parses_to(&sql, &format!("CREATE TABLE new_table AS SELECT * FROM {table}"));
+    }
+    for word in ["DATETIME", "TIMESTAMPTZ", "JSON", "BIGNUMERIC"] {
+        let sql = format!("SELECT {word} '0'");
+        let select = mysql.verified_only_select_with_canonical(&sql, &format!("SELECT {word} AS '0'"));
+        assert!(matches!(select.projection.as_slice(), [SelectItem::ExprWithAlias {
+            expr: Expr::Identifier(name), alias,
+        }] if name.value == word && alias.value == "0"));
     }
 }

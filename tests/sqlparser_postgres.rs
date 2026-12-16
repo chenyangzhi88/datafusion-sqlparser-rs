@@ -966,6 +966,7 @@ fn parse_drop_and_comment_collation_ast() {
     assert_eq!(
         pg_and_generic().verified_stmt("DROP COLLATION test0"),
         Statement::Drop {
+            alter_options: vec![],
             concurrently: false,
             object_type: ObjectType::Collation,
             if_exists: false,
@@ -981,6 +982,7 @@ fn parse_drop_and_comment_collation_ast() {
     assert_eq!(
         pg_and_generic().verified_stmt("DROP COLLATION IF EXISTS test0"),
         Statement::Drop {
+            alter_options: vec![],
             concurrently: false,
             object_type: ObjectType::Collation,
             if_exists: true,
@@ -6054,6 +6056,7 @@ fn test_simple_postgres_insert_with_alias() {
             })),
             assignments: vec![],
             partitioned: None,
+            partition_before_columns: false,
             after_columns: vec![],
             has_table_keyword: false,
             on: None,
@@ -6140,6 +6143,7 @@ fn test_simple_postgres_insert_with_alias() {
             })),
             assignments: vec![],
             partitioned: None,
+            partition_before_columns: false,
             after_columns: vec![],
             has_table_keyword: false,
             on: None,
@@ -6224,6 +6228,7 @@ fn test_simple_insert_with_quoted_alias() {
             })),
             assignments: vec![],
             partitioned: None,
+            partition_before_columns: false,
             after_columns: vec![],
             has_table_keyword: false,
             on: None,

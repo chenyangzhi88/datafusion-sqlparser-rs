@@ -1119,6 +1119,7 @@ impl Spanned for Delete {
 impl Spanned for Update {
     fn span(&self) -> Span {
         let Update {
+            low_priority: _,
             update_token,
             optimizer_hints: _,
             table,
@@ -1522,6 +1523,7 @@ impl Spanned for Insert {
             overwrite: _,  // bool
             source,
             partitioned,
+            partition_before_columns: _,
             after_columns,
             has_table_keyword: _, // bool
             on,

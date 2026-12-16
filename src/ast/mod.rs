@@ -4767,6 +4767,8 @@ pub enum Statement {
         /// MySQL-specific drop index syntax, which requires table specification
         /// See <https://dev.mysql.com/doc/refman/8.4/en/drop-index.html>
         table: Option<ObjectName>,
+        /// MySQL DROP INDEX execution options following ON table.
+        alter_options: Vec<AlterTableOperation>,
     },
     /// ```sql
     /// DROP FUNCTION
@@ -5299,6 +5301,8 @@ pub enum Statement {
         default_charset: Option<String>,
         /// Optional default collation (MySQL).
         default_collation: Option<String>,
+        /// Explicit MySQL default database encryption.
+        default_encryption: Option<ValueWithSpan>,
         /// Optional catalog sync identifier.
         catalog_sync: Option<String>,
         /// Catalog sync namespace mode.
@@ -6257,6 +6261,7 @@ impl fmt::Display for Statement {
                 comment,
                 default_charset,
                 default_collation,
+                default_encryption,
                 catalog_sync,
                 catalog_sync_namespace_mode,
                 catalog_sync_namespace_flatten_delimiter,
@@ -6324,6 +6329,9 @@ impl fmt::Display for Statement {
                     write!(f, " DEFAULT COLLATE {collation}")?;
                 }
 
+                if let Some(value) = default_encryption {
+                    write!(f, " DEFAULT ENCRYPTION = {value}")?;
+                }
                 if let Some(sync) = catalog_sync {
                     write!(f, " CATALOG_SYNC = '{sync}'")?;
                 }
@@ -6595,6 +6603,7 @@ impl fmt::Display for Statement {
                 purge,
                 temporary,
                 table,
+                alter_options,
             } => {
                 write!(
                     f,
@@ -6610,7 +6619,10 @@ impl fmt::Display for Statement {
                 )?;
                 if let Some(table_name) = table.as_ref() {
                     write!(f, " ON {table_name}")?;
-                };
+                }
+                for option in alter_options {
+                    write!(f, " {option}")?;
+                }
                 Ok(())
             }
             Statement::DropFunction(drop_function) => write!(f, "{drop_function}"),
@@ -9647,6 +9659,12 @@ pub enum TransactionCompletion {
     Release,
     /// `NO RELEASE`, which explicitly keeps the session connected.
     NoRelease,
+    /// AND CHAIN NO RELEASE.
+    ChainNoRelease,
+    /// AND NO CHAIN RELEASE.
+    NoChainRelease,
+    /// AND NO CHAIN NO RELEASE.
+    NoChainNoRelease,
 }
 
 impl fmt::Display for TransactionCompletion {
@@ -9657,6 +9675,9 @@ impl fmt::Display for TransactionCompletion {
             Self::NoChain => " AND NO CHAIN",
             Self::Release => " RELEASE",
             Self::NoRelease => " NO RELEASE",
+            Self::ChainNoRelease => " AND CHAIN NO RELEASE",
+            Self::NoChainRelease => " AND NO CHAIN RELEASE",
+            Self::NoChainNoRelease => " AND NO CHAIN NO RELEASE",
         })
     }
 }
