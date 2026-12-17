@@ -6566,3 +6566,28 @@ fn parse_mysql_update_table_reference_list() {
         "UPDATE a CROSS JOIN (b JOIN c ON b.id = c.id) SET a.n = c.n",
     );
 }
+
+#[test]
+fn mysql_account_hosts_use_contiguous_lexemes() {
+    for account in ["'test_grant'@127.0.0.1", "u@127.0.0.1", "'u'@my.host.com", "u@localhost"] {
+        for prefix in [
+            "REVOKE SELECT ON client_test_db.test_grant FROM",
+            "GRANT INSERT, UPDATE, SELECT ON client_test_db.test_grant TO",
+        ] {
+            let sql = format!("{prefix} {account}");
+            let parsed = sqlparser::parser::Parser::parse_sql(&MySqlDialect {}, &sql).unwrap();
+            assert!(parsed[0].to_string().ends_with(account), "{sql}");
+        }
+    }
+    for account in ["u@@hostname", "'u'@@hostname", "u@ 127.0.0.1", "u@127. 0.0.1", "'u'@my .host", "u@my./**/host"] {
+        let sql = format!("GRANT SELECT ON db.t TO {account}");
+        assert!(sqlparser::parser::Parser::parse_sql(&MySqlDialect {}, &sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn mysql_table_maintenance_targets() {
+    mysql().verified_stmt("ALTER TABLE t1 ORDER BY t1.id, c DESC");
+    mysql().one_statement_parses_to("FLUSH TABLE t1, db.t2", "FLUSH TABLES t1, db.t2");
+    mysql().verified_stmt("FLUSH TABLES WITH READ LOCK");
+}

@@ -2369,11 +2369,11 @@ impl<'a> Parser<'a> {
             FlushType::UserResources
         } else if self.parse_keywords(&[Keyword::LOGS]) {
             FlushType::Logs
-        } else if self.parse_keywords(&[Keyword::TABLES]) {
+        } else if self.parse_one_of_keywords(&[Keyword::TABLE, Keyword::TABLES]).is_some() {
             // The enclosing statement/PSM owns its delimiter. Never consume
             // an unknown token merely to find where this optional list ends.
             if matches!(&self.peek_token_ref().token, Token::Word(word)
-                if word.quote_style.is_some() || word.keyword == Keyword::NoKeyword)
+                if word.quote_style.is_some() || !matches!(word.keyword, Keyword::WITH | Keyword::FOR))
             {
                 tables = self.parse_comma_separated(|parser| parser.parse_object_name(false))?;
             }
@@ -15098,10 +15098,19 @@ impl<'a> Parser<'a> {
             let mut columns = Vec::new();
             loop {
                 let column = self.parse_identifier()?;
-                let asc = self.parse_asc_desc();
-                let mut order = OrderByExpr::from(column);
-                order.options.asc = asc;
-                columns.push(order);
+                let expr = if self.consume_token(&Token::Period) {
+                    Expr::CompoundIdentifier(vec![column, self.parse_identifier()?])
+                } else {
+                    Expr::Identifier(column)
+                };
+                columns.push(OrderByExpr {
+                    expr,
+                    options: OrderByOptions {
+                        asc: self.parse_asc_desc(),
+                        nulls_first: None,
+                    },
+                    with_fill: None,
+                });
                 if !self.consume_token(&Token::Comma) {
                     break;
                 }
@@ -25173,8 +25182,57 @@ impl<'a> Parser<'a> {
             let token = self.next_token();
             Ok(Ident::with_quote_and_span('\'', token.span, "%"))
         } else {
-            self.parse_account_identifier()
+            let token = self.peek_token_ref();
+            if matches!(self.peek_token_no_skip().token, Token::Whitespace(_))
+                && (matches!(token.token, Token::Number(_, _) | Token::Period)
+                    || matches!(&token.token, Token::Word(w) if w.quote_style.is_none()))
+            {
+                return self.expected_ref("adjacent account host", token);
+            }
+            if matches!(token.token, Token::Number(_, _) | Token::Period) {
+                let start = token.span.start;
+                let mut host = Ident::new("");
+                host.span.start = start;
+                self.parse_mysql_hostname(host, start)
+            } else {
+                let host = self.parse_account_identifier()?;
+                let end = host.span.end;
+                self.parse_mysql_hostname(host, end)
+            }
         }
+    }
+
+    // A LEX_HOSTNAME may span Word, Period and decimal Number tokens.
+    // Whitespace and comments terminate it even though peek skips both.
+    fn parse_mysql_hostname(
+        &mut self,
+        mut host: Ident,
+        mut end: Location,
+    ) -> Result<Ident, ParserError> {
+        if host.quote_style.is_some() {
+            return Ok(host);
+        }
+        loop {
+            let next = self.peek_token_ref();
+            if next.span.start != end {
+                break;
+            }
+            let part = match &next.token {
+                Token::Word(word) if word.quote_style.is_none() => word.value.as_str(),
+                Token::Number(value, false) => value.as_str(),
+                Token::Period => ".",
+                _ => break,
+            };
+            host.value.push_str(part);
+            end = self.next_token().span.end;
+        }
+        if host.value.is_empty()
+            || !host.value.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '$'))
+        {
+            return self.expected_ref("account host", self.peek_token_ref());
+        }
+        host.span.end = end;
+        Ok(host)
     }
 
     fn parse_mysql_account_name_with_host(
@@ -25207,7 +25265,10 @@ impl<'a> Parser<'a> {
                 let host = if host.is_empty() {
                     self.parse_mysql_definer_host(definer)?
                 } else {
-                    Ident::new(host)
+                    let mut ident = Ident::new(host);
+                    ident.span.start = user.span.end;
+                    ident.span.start.column = ident.span.start.column.saturating_sub(host.chars().count() as u64);
+                    self.parse_mysql_hostname(ident, user.span.end)?
                 };
                 user.value = name;
                 Some(host)
@@ -25225,7 +25286,10 @@ impl<'a> Parser<'a> {
                 if host.is_empty() || host.contains('@') {
                     return self.expected_ref("account host", self.peek_token_ref());
                 }
-                Some(Ident::new(host))
+                let mut ident = Ident::new(host);
+                ident.span.start = token.span.start;
+                ident.span.start.column += 1;
+                Some(self.parse_mysql_hostname(ident, token.span.end)?)
             } else if definer {
                 Some(Ident::with_quote('\'', "%"))
             } else {
