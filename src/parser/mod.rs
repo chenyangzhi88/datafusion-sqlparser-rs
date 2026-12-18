@@ -25337,11 +25337,14 @@ impl<'a> Parser<'a> {
             Ok(Ident::with_quote_and_span('\'', token.span, "%"))
         } else {
             let token = self.peek_token_ref();
-            if matches!(self.peek_token_no_skip().token, Token::Whitespace(_))
-                && (matches!(token.token, Token::Number(_, _) | Token::Period)
-                    || matches!(&token.token, Token::Word(w) if w.quote_style.is_none()))
-            {
-                return self.expected_ref("adjacent account host", token);
+            // Whitespace ends LEX_HOSTNAME. The ordinary account grammar
+            // can still consume a single identifier, but cannot join dotted
+            // fragments across the gap.
+            if matches!(self.peek_token_no_skip().token, Token::Whitespace(_)) {
+                if matches!(token.token, Token::Number(_, _) | Token::Period) {
+                    return self.expected_ref("adjacent account host", token);
+                }
+                return self.parse_account_identifier();
             }
             if matches!(token.token, Token::Number(_, _) | Token::Period) {
                 let start = token.span.start;
