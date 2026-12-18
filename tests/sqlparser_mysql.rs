@@ -6591,3 +6591,25 @@ fn mysql_table_maintenance_targets() {
     mysql().one_statement_parses_to("FLUSH TABLE t1, db.t2", "FLUSH TABLES t1, db.t2");
     mysql().verified_stmt("FLUSH TABLES WITH READ LOCK");
 }
+
+#[test]
+fn mysql_signed_numeric_column_options() {
+    for ty in [
+        "DECIMAL(10,5)",
+        "DEC(7,3)",
+        "NUMERIC(8,2)",
+        "FIXED(6,1)",
+        "FLOAT",
+        "DOUBLE",
+        "DOUBLE PRECISION",
+        "REAL",
+        "BIGINT",
+    ] {
+        let signed = format!("CREATE TABLE t (n {ty} SIGNED NOT NULL)");
+        let ordinary = format!("CREATE TABLE t (n {ty} NOT NULL)");
+        assert_eq!(
+            mysql().parse_sql_statements(&signed).unwrap()[0].to_string(),
+            mysql().parse_sql_statements(&ordinary).unwrap()[0].to_string(),
+        );
+    }
+}

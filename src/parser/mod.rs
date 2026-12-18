@@ -18636,9 +18636,27 @@ impl<'a> Parser<'a> {
                 Keyword::MEDIUMTEXT => Ok(DataType::MediumText),
                 Keyword::LONGTEXT => Ok(DataType::LongText),
                 Keyword::BYTEA => Ok(DataType::Bytea),
+                Keyword::NUMERIC if dialect_of!(self is MySqlDialect) => {
+                    let precision = self.parse_exact_number_optional_precision_scale()?;
+                    if self.parse_keyword(Keyword::UNSIGNED) {
+                        Ok(DataType::DecimalUnsigned(precision))
+                    } else {
+                        Ok(DataType::Numeric(precision))
+                    }
+                }
                 Keyword::NUMERIC => Ok(DataType::Numeric(
                     self.parse_exact_number_optional_precision_scale()?,
                 )),
+                _ if dialect_of!(self is MySqlDialect)
+                    && w.quote_style.is_none() && w.value.eq_ignore_ascii_case("fixed") =>
+                {
+                    let precision = self.parse_exact_number_optional_precision_scale()?;
+                    if self.parse_keyword(Keyword::UNSIGNED) {
+                        Ok(DataType::DecimalUnsigned(precision))
+                    } else {
+                        Ok(DataType::Decimal(precision))
+                    }
+                }
                 Keyword::DECIMAL => {
                     let precision = self.parse_exact_number_optional_precision_scale()?;
 
@@ -18799,6 +18817,24 @@ impl<'a> Parser<'a> {
             _ => self.expected_at("a data type name", next_token_index),
         }?;
 
+        // SIGNED is the default constructor for these MySQL numeric types.
+        if dialect_of!(self is MySqlDialect)
+            && matches!(
+                data,
+                DataType::Decimal(_)
+                    | DataType::Dec(_)
+                    | DataType::Numeric(_)
+                    | DataType::Float(_)
+                    | DataType::Double(_)
+                    | DataType::DoublePrecision
+                    | DataType::Real
+                    | DataType::Int2(_)
+                    | DataType::Int4(_)
+                    | DataType::Int8(_)
+            )
+        {
+            let _ = self.parse_keyword(Keyword::SIGNED);
+        }
         if self.dialect.supports_array_typedef_with_brackets() {
             while self.consume_token(&Token::LBracket) {
                 // Parse optional array data type size
