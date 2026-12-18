@@ -13161,7 +13161,10 @@ impl<'a> Parser<'a> {
         optional_data_type: bool,
     ) -> Result<ColumnDef, ParserError> {
         let col_name = self.parse_identifier()?;
-        let mut data_type = if self.is_column_type_sqlite_unspecified() {
+        let serial = dialect_of!(self is MySqlDialect) && self.parse_mysql_word("SERIAL");
+        let mut data_type = if serial {
+            DataType::BigIntUnsigned(None)
+        } else if self.is_column_type_sqlite_unspecified() {
             DataType::Unspecified
         } else if optional_data_type {
             self.maybe_parse(|parser| parser.parse_data_type())?
@@ -13172,6 +13175,24 @@ impl<'a> Parser<'a> {
             self.parse_data_type()?
         };
         let mut options = vec![];
+        if serial {
+            for option in [
+                ColumnOption::NotNull,
+                ColumnOption::DialectSpecific(vec![Token::make_keyword("AUTO_INCREMENT")]),
+                ColumnOption::Unique(UniqueConstraint {
+                    name: None,
+                    index_name: None,
+                    index_type_display: KeyOrIndexDisplay::None,
+                    index_type: None,
+                    columns: vec![],
+                    index_options: vec![],
+                    characteristics: None,
+                    nulls_distinct: NullsDistinctOption::None,
+                }),
+            ] {
+                self.mysql_source_push(&mut options, ColumnOptionDef { name: None, option })?;
+            }
+        }
         if dialect_of!(self is MySqlDialect) {
             let year = matches!(&data_type, DataType::Custom(name, _) if name.to_string().eq_ignore_ascii_case("year"));
             let mut year_unsigned = false;
@@ -22128,6 +22149,15 @@ impl<'a> Parser<'a> {
         }
         let mut assignments = Vec::new();
         loop {
+            // An option keyword is a scope only when followed by a variable,
+            // never the first component of an unprefixed dotted identifier.
+            if matches!(&self.peek_token_ref().token, Token::Word(w)
+                if w.quote_style.is_none() && matches!(w.keyword,
+                    Keyword::GLOBAL | Keyword::LOCAL | Keyword::SESSION))
+                && self.peek_nth_token_ref(1).token == Token::Period
+            {
+                return self.expected_ref("SET variable target", self.peek_token_ref());
+            }
             let keyword = if self.parse_mysql_word("GLOBAL") {
                 Some(MySqlSetOption::Global)
             } else if self.parse_mysql_word("SESSION") || self.parse_mysql_word("LOCAL") {

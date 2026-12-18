@@ -6632,3 +6632,11 @@ fn mysql_nested_join_and_type_options() {
         "CREATE DATABASE db DEFAULT CHARACTER SET latin2",
     );
 }
+
+#[test]
+fn mysql_serial_column_expands_type_and_constraints() {
+    mysql().one_statement_parses_to(
+        "CREATE TABLE t (id SERIAL)",
+        "CREATE TABLE t (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE)",
+    );
+}
