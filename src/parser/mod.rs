@@ -4496,7 +4496,34 @@ impl<'a> Parser<'a> {
 
     fn try_parse_expr_sub_query(&mut self) -> Result<Option<Expr>, ParserError> {
         if !self.peek_sub_query() {
-            return Ok(None);
+            // A parenthesized query term can be the left side of a set
+            // operation. A scalar subquery followed by arithmetic must
+            // still use the normal expression grammar.
+            if !dialect_of!(self is MySqlDialect) || self.peek_token_ref().token != Token::LParen {
+                return Ok(None);
+            }
+            let start = self.index;
+            let mut depth = 0usize;
+            while self.consume_token(&Token::LParen) {
+                depth += 1;
+            }
+            let query = self.peek_sub_query();
+            while query && depth > 0 {
+                match self.peek_token_ref().token {
+                    Token::LParen => depth += 1,
+                    Token::RParen => depth -= 1,
+                    Token::EOF => break,
+                    _ => {}
+                }
+                self.advance_token();
+            }
+            let set = query && depth == 0 && self.peek_one_of_keywords(
+                &[Keyword::UNION, Keyword::INTERSECT, Keyword::EXCEPT],
+            ).is_some();
+            self.restore_token_index(start);
+            if !set {
+                return Ok(None);
+            }
         }
 
         Ok(Some(Expr::Subquery(self.parse_query()?)))
@@ -12803,7 +12830,17 @@ impl<'a> Parser<'a> {
                 && self.parse_keyword(Keyword::TYPE))
         {
             let _ = self.consume_token(&Token::Eq);
-            let value = self.next_token();
+            let mut value = self.next_token();
+            if dialect_of!(self is MySqlDialect) {
+                let quoted = match &value.token {
+                    Token::MySqlText(text) => Some(self.mysql_system_text(text)?),
+                    Token::SingleQuotedString(name) | Token::DoubleQuotedString(name) => Some(name.clone()),
+                    _ => None,
+                };
+                if let Some(name) = quoted {
+                    value.token = Token::make_word(&name, None);
+                }
+            }
 
             let engine = match value.token {
                 Token::Word(w) => {

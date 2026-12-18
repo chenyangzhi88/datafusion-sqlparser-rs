@@ -6640,3 +6640,10 @@ fn mysql_serial_column_expands_type_and_constraints() {
         "CREATE TABLE t (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE)",
     );
 }
+
+#[test]
+fn mysql_quoted_engine_and_nested_scalar_set_operation() {
+    mysql().one_statement_parses_to("CREATE TABLE t (n INT) ENGINE='HEAP'", "CREATE TABLE t (n INT) ENGINE = HEAP");
+    mysql().verified_stmt("SELECT 3 > ((SELECT COUNT(a) FROM t GROUP BY a LIMIT 2) INTERSECT ALL SELECT 1)");
+    mysql().verified_stmt("SELECT ((SELECT 1) + 2)");
+}
