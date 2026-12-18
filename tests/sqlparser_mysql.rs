@@ -6613,3 +6613,22 @@ fn mysql_signed_numeric_column_options() {
         );
     }
 }
+
+#[test]
+fn mysql_nested_join_and_type_options() {
+    for query in [
+        "SELECT t1.*, t2.* FROM { oj t2 LEFT OUTER JOIN t1 ON (t1.a=t2.a) }",
+        "SELECT * FROM t1 JOIN (t3, t4) ON t1.a=t4.a",
+        "SELECT * FROM t1 JOIN (t2, t3 LEFT JOIN t4 ON t3.a=t4.a) ON t1.a=t2.a",
+        "SELECT WEIGHT_STRING('abc', 1, 2, 0xC0), WEIGHT_STRING(0xC0)",
+        "SELECT WEIGHT_STRING('a' AS CHAR(4) LEVEL 1-2), WEIGHT_STRING('b' AS BINARY(1))",
+        "CREATE TABLE t(c REAL(1,0), d DOUBLE(2,0), f FLOAT(3,0), n NUMERIC(0,0))",
+        "SET character_set_database = sjis",
+    ] {
+        mysql().parse_sql_statements(query).unwrap();
+    }
+    mysql().one_statement_parses_to(
+        "CREATE DATABASE db DEFAULT CHARACTER SET latin1 CHARACTER SET latin2",
+        "CREATE DATABASE db DEFAULT CHARACTER SET latin2",
+    );
+}

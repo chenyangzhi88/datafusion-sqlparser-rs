@@ -1485,6 +1485,8 @@ pub trait MySqlSourceAdapter {
     /// Returns the captured native client charset name, not one inferred by
     /// successfully decoding the input as UTF-8.
     fn client_charset(&self) -> &str;
+    /// Whether REAL uses the single precision FLOAT domain in this SQL mode.
+    fn real_as_float(&self) -> bool { false }
     /// Returns the native minimum byte width. MySQL source admission requires
     /// one; wider connection/result charsets do not make wider client SQL legal.
     fn client_min_width(&self) -> u8;
@@ -3844,6 +3846,11 @@ impl<'a> MySqlTokenCursor<'a> {
             .adapter
             .deprecated_character_syntax(syntax, replacement);
     }
+    /// REAL(M,D) is resolved using the same mode as the raw source.
+    pub fn real_as_float(&self) -> bool {
+        self.state.raw.as_ref().expect("raw cursor").adapter.real_as_float()
+    }
+
     /// Forward this actual charset-name production on the same Source owner.
     pub fn deprecated_character_set(&self, charset: &str) {
         self.state

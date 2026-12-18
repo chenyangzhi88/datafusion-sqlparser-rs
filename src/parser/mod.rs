@@ -4659,7 +4659,16 @@ impl<'a> Parser<'a> {
         if self.peek_token_ref().token == Token::Comma {
             for _ in 0..3 {
                 self.expect_token(&Token::Comma)?;
-                let n = self.parse_literal_uint()?;
+                let n = match &self.peek_token_ref().token {
+                    Token::HexStringLiteral(digits) | Token::MySqlHexStringLiteral(digits, _) => {
+                        let Ok(value) = u32::from_str_radix(digits, 16) else {
+                            return self.expected_ref("unsigned 32-bit flags", self.peek_token_ref());
+                        };
+                        self.next_token();
+                        u64::from(value)
+                    }
+                    _ => self.parse_literal_uint()?,
+                };
                 if n > u32::MAX as u64 {
                     return self.expected_ref("unsigned 32-bit integer", self.peek_token_ref());
                 }
@@ -8517,8 +8526,7 @@ impl<'a> Parser<'a> {
         // Parse MySQL-style [DEFAULT] CHARACTER SET and [DEFAULT] COLLATE options
         //
         // Note: The docs only mention `CHARACTER SET`, but `CHARSET` is also supported.
-        // Furthermore, MySQL will only accept one character set, raising an error if there is more
-        // than one, but will accept multiple collations and use the last one.
+        // Retain the last supplied value for each MySQL option.
         //
         // <https://dev.mysql.com/doc/refman/8.4/en/create-database.html>
         let mut default_charset = None;
@@ -8526,7 +8534,8 @@ impl<'a> Parser<'a> {
         let mut default_encryption = None;
         loop {
             let has_default = self.parse_keyword(Keyword::DEFAULT);
-            if default_charset.is_none() && self.parse_keywords(&[Keyword::CHARACTER, Keyword::SET])
+            if (dialect_of!(self is MySqlDialect) || default_charset.is_none())
+                && self.parse_keywords(&[Keyword::CHARACTER, Keyword::SET])
                 || self.parse_keyword(Keyword::CHARSET)
             {
                 let _ = self.consume_token(&Token::Eq);
@@ -18334,7 +18343,17 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Keyword::REAL => {
-                    if self.parse_keyword(Keyword::UNSIGNED) {
+                    if dialect_of!(self is MySqlDialect) && self.peek_token_ref().token == Token::LParen {
+                        let info = self.parse_exact_number_optional_precision_scale()?;
+                        let single = self.tokens.raw().is_some_and(|raw| raw.cursor.borrow().real_as_float());
+                        let unsigned = self.parse_keyword(Keyword::UNSIGNED);
+                        Ok(match (single, unsigned) {
+                            (true, true) => DataType::FloatUnsigned(info),
+                            (true, false) => DataType::Float(info),
+                            (false, true) => DataType::DoubleUnsigned(info),
+                            (false, false) => DataType::Double(info),
+                        })
+                    } else if self.parse_keyword(Keyword::UNSIGNED) {
                         Ok(DataType::RealUnsigned)
                     } else {
                         Ok(DataType::Real)
@@ -22985,6 +23004,27 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_mysql_comma_joins(&mut self, table: &mut TableWithJoins) -> Result<(), ParserError> {
+        while self.consume_token(&Token::Comma) {
+            let next = self.parse_table_and_joins()?;
+            let relation = if next.joins.is_empty() {
+                next.relation
+            } else {
+                TableFactor::NestedJoin {
+                    table_with_joins: Box::new(next),
+                    alias: None,
+                }
+            };
+            table.joins.push(Join {
+                postgres_using_bindings: None,
+                relation,
+                global: false,
+                join_operator: JoinOperator::CrossJoin(JoinConstraint::None),
+            });
+        }
+        Ok(())
+    }
+
     /// Parse a table factor followed by any join clauses, returning `TableWithJoins`.
     pub fn parse_table_and_joins(&mut self) -> Result<TableWithJoins, ParserError> {
         let relation = self.parse_table_factor()?;
@@ -23217,6 +23257,17 @@ impl<'a> Parser<'a> {
     #[cfg_attr(feature = "recursive-protection", recursive::recursive)]
     pub fn parse_table_factor(&mut self) -> Result<TableFactor, ParserError> {
         let _guard = self.recursion_counter.try_decrease()?;
+        if dialect_of!(self is MySqlDialect) && self.consume_token(&Token::LBrace) {
+            if !self.parse_mysql_word("OJ") {
+                return self.expected_ref("OJ", self.peek_token_ref());
+            }
+            let table = self.parse_table_and_joins()?;
+            self.expect_token(&Token::RBrace)?;
+            return Ok(TableFactor::NestedJoin {
+                table_with_joins: Box::new(table),
+                alias: None,
+            });
+        }
         let lateral = self.parse_keyword(Keyword::LATERAL);
         if let Some(rows) = self.maybe_parse_rows_from_table_factor()? {
             return Ok(rows);
@@ -25974,23 +26025,7 @@ impl<'a> Parser<'a> {
             )
         };
         if self.dialect.supports_update_table_reference_list() {
-            while self.consume_token(&Token::Comma) {
-                let next = self.parse_table_and_joins()?;
-                let relation = if next.joins.is_empty() {
-                    next.relation
-                } else {
-                    TableFactor::NestedJoin {
-                        table_with_joins: Box::new(next),
-                        alias: None,
-                    }
-                };
-                table.joins.push(Join {
-                    postgres_using_bindings: None,
-                    relation,
-                    global: false,
-                    join_operator: JoinOperator::CrossJoin(JoinConstraint::None),
-                });
-            }
+            self.parse_mysql_comma_joins(&mut table)?;
         }
         let from_before_set = if self.parse_keyword(Keyword::FROM) {
             Some(UpdateTableFromKind::BeforeSet(

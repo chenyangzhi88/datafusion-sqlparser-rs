@@ -85,6 +85,9 @@ impl Parser<'_> {
         // Inside the parentheses we expect to find an (A) table factor
         // followed by some joins or (B) another level of nesting.
         let mut table_and_joins = self.parse_table_and_joins()?;
+        if dialect_of!(self is MySqlDialect) {
+            self.parse_mysql_comma_joins(&mut table_and_joins)?;
+        }
 
         #[allow(clippy::if_same_then_else)]
         if !table_and_joins.joins.is_empty() {
