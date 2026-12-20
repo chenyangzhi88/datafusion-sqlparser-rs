@@ -537,6 +537,7 @@ impl Spanned for Statement {
             Statement::Execute { .. } => Span::empty(),
             Statement::Prepare { .. } => Span::empty(),
             Statement::Kill { .. } => Span::empty(),
+            Statement::MySqlKill { expr, .. } => expr.span(),
             Statement::ExplainTable { .. } => Span::empty(),
             Statement::Explain { .. } | Statement::ExplainForConnection { .. } => Span::empty(),
             Statement::Do(_) => Span::empty(),

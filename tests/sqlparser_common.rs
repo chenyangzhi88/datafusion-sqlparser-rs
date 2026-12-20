@@ -18547,7 +18547,8 @@ fn parse_odbc_time_date_timestamp() {
     let _ = all_dialects().verified_stmt(sql_ts);
     // Unsupported statement
     let supports_dictionary = all_dialects_where(|d| d.supports_dictionary_syntax());
-    let dictionary_unsupported = all_dialects_where(|d| !d.supports_dictionary_syntax());
+    let dictionary_unsupported =
+        all_dialects_where(|d| !d.supports_dictionary_syntax() && !d.is::<MySqlDialect>());
     let sql = "SELECT {tt '14:12:01'} FROM foo";
     let res = supports_dictionary.parse_sql_statements(sql);
     let res_dict = dictionary_unsupported.parse_sql_statements(sql);

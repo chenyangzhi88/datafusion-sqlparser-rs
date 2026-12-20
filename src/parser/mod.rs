@@ -1857,6 +1857,9 @@ impl<'a> Parser<'a> {
                 Keyword::CHECK if dialect_of!(self is MySqlDialect) => {
                     self.parse_mysql_table_maintenance(MySqlTableMaintenanceOperation::Check)
                 }
+                Keyword::CHECKSUM if dialect_of!(self is MySqlDialect) => {
+                    self.parse_mysql_table_maintenance(MySqlTableMaintenanceOperation::Checksum)
+                }
                 Keyword::REPAIR if dialect_of!(self is MySqlDialect) => {
                     self.parse_mysql_table_maintenance(MySqlTableMaintenanceOperation::Repair)
                 }
@@ -1983,7 +1986,7 @@ impl<'a> Parser<'a> {
                 }
                 // `COMMENT` is snowflake specific https://docs.snowflake.com/en/sql-reference/sql/comment
                 Keyword::COMMENT if self.dialect.supports_comment_on() => self.parse_comment(),
-                Keyword::PRINT => self.parse_print(),
+                Keyword::PRINT if !dialect_of!(self is MySqlDialect) => self.parse_print(),
                 // `WAITFOR` is MSSQL specific https://learn.microsoft.com/en-us/sql/t-sql/language-elements/waitfor-transact-sql
                 Keyword::WAITFOR => self.parse_waitfor(),
                 Keyword::RETURN => self.parse_return(),
@@ -2649,7 +2652,10 @@ impl<'a> Parser<'a> {
         &mut self,
         operation: MySqlTableMaintenanceOperation,
     ) -> Result<Statement, ParserError> {
-        let location = if operation != MySqlTableMaintenanceOperation::Check {
+        let location = if !matches!(
+            operation,
+            MySqlTableMaintenanceOperation::Check | MySqlTableMaintenanceOperation::Checksum
+        ) {
             if self.parse_mysql_word("LOCAL") {
                 Some(FlushLocation::Local)
             } else if self.parse_mysql_word("NO_WRITE_TO_BINLOG") {
@@ -2702,6 +2708,12 @@ impl<'a> Parser<'a> {
                     break;
                 };
                 options.push(option);
+            }
+        } else if operation == MySqlTableMaintenanceOperation::Checksum {
+            if self.parse_mysql_word("QUICK") {
+                options.push(MySqlCheckTableOption::Quick);
+            } else if self.parse_mysql_word("EXTENDED") {
+                options.push(MySqlCheckTableOption::Extended);
             }
         }
         let histogram = if operation == MySqlTableMaintenanceOperation::Analyze {
@@ -4613,7 +4625,17 @@ impl<'a> Parser<'a> {
             return Ok(Some(expr));
         }
         // Attempt 2: Try to parse it as a Date, Time or Timestamp Literal
-        self.maybe_parse_odbc_body_datetime()
+        if let Some(expr) = self.maybe_parse_odbc_body_datetime()? {
+            return Ok(Some(expr));
+        }
+        // Attempt 3 (MySQL): Generic ODBC escape `{ ident expr }` returns `expr`.
+        if dialect_of!(self is MySqlDialect) {
+            return self.maybe_parse(|p| {
+                let _ = p.parse_identifier()?;
+                p.parse_expr()
+            });
+        }
+        Ok(None)
     }
 
     /// Tries to parse the body of an [ODBC Date, Time, and Timestamp Literals] call.
@@ -4637,6 +4659,9 @@ impl<'a> Parser<'a> {
                 _ => return p.expected("ODBC datetime keyword (t, d, or ts)", token),
             };
             let value = p.parse_value()?;
+            if dialect_of!(p is MySqlDialect) && p.peek_token_ref().token != Token::RBrace {
+                return p.expected_ref("}", p.peek_token_ref());
+            }
             Ok(Expr::TypedString(TypedString {
                 data_type,
                 value,
@@ -4658,6 +4683,9 @@ impl<'a> Parser<'a> {
             p.expect_keyword(Keyword::FN)?;
             let fn_name = p.parse_object_name(false)?;
             let mut fn_call = p.parse_function_call(fn_name)?;
+            if dialect_of!(p is MySqlDialect) && p.peek_token_ref().token != Token::RBrace {
+                return p.expected_ref("}", p.peek_token_ref());
+            }
             fn_call.uses_odbc_syntax = true;
             Ok(Expr::Function(fn_call))
         })
@@ -6739,7 +6767,7 @@ impl<'a> Parser<'a> {
                     let negated = self.parse_keyword(Keyword::NOT);
                     let regexp = self.parse_keyword(Keyword::REGEXP);
                     let rlike = self.parse_keyword(Keyword::RLIKE);
-                    let null = if !self.in_column_definition_state() {
+                    let null = if !regexp && !rlike && negated && !self.in_column_definition_state() {
                         self.parse_keyword(Keyword::NULL)
                     } else {
                         false
@@ -6971,19 +6999,23 @@ impl<'a> Parser<'a> {
     /// Parse the `ESCAPE CHAR` portion of `LIKE`, `ILIKE`, and `SIMILAR TO`
     pub fn parse_escape_char(&mut self) -> Result<Option<Box<Expr>>, ParserError> {
         if self.parse_keyword(Keyword::ESCAPE) {
-            // An introduced string is still one literal expression. Preserve
-            // its original prefix and character bytes just as in the pattern,
-            // instead of asking parse_value to consume the introducer word.
-            let introduced = matches!(&self.peek_token_ref().token,
-                Token::Word(word) if word.value.starts_with('_'))
-                && matches!(&self.peek_nth_token_ref(1).token,
-                    Token::MySqlText(_) | Token::SingleQuotedString(_)
-                        | Token::DoubleQuotedString(_) | Token::HexStringLiteral(_)
-                        | Token::MySqlHexStringLiteral(_, _));
-            let value = if introduced {
-                self.parse_prefix()?
+            let value = if dialect_of!(self is MySqlDialect) {
+                self.parse_subexpr(self.dialect.prec_value(Precedence::Like))?
             } else {
-                Expr::Value(self.parse_value()?)
+                // An introduced string is still one literal expression. Preserve
+                // its original prefix and character bytes just as in the pattern,
+                // instead of asking parse_value to consume the introducer word.
+                let introduced = matches!(&self.peek_token_ref().token,
+                    Token::Word(word) if word.value.starts_with('_'))
+                    && matches!(&self.peek_nth_token_ref(1).token,
+                        Token::MySqlText(_) | Token::SingleQuotedString(_)
+                            | Token::DoubleQuotedString(_) | Token::HexStringLiteral(_)
+                            | Token::MySqlHexStringLiteral(_, _));
+                if introduced {
+                    self.parse_prefix()?
+                } else {
+                    Expr::Value(self.parse_value()?)
+                }
             };
             // The original escape slot is an executable child. Retain its
             // allocation with this same admitted parse/CPP owner before Box.
@@ -8612,6 +8644,71 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn is_mysql_numeric_data_type(data_type: &DataType) -> bool {
+        matches!(
+            data_type,
+            DataType::TinyInt(_)
+                | DataType::TinyIntUnsigned(_)
+                | DataType::Int2(_)
+                | DataType::Int2Unsigned(_)
+                | DataType::SmallInt(_)
+                | DataType::SmallIntUnsigned(_)
+                | DataType::MediumInt(_)
+                | DataType::MediumIntUnsigned(_)
+                | DataType::Int(_)
+                | DataType::IntUnsigned(_)
+                | DataType::Int4(_)
+                | DataType::Int4Unsigned(_)
+                | DataType::Integer(_)
+                | DataType::IntegerUnsigned(_)
+                | DataType::BigInt(_)
+                | DataType::BigIntUnsigned(_)
+                | DataType::Int8(_)
+                | DataType::Int8Unsigned(_)
+                | DataType::Float(_)
+                | DataType::FloatUnsigned(_)
+                | DataType::Float4
+                | DataType::Float8
+                | DataType::Double(_)
+                | DataType::DoubleUnsigned(_)
+                | DataType::DoublePrecision
+                | DataType::DoublePrecisionUnsigned
+                | DataType::Real
+                | DataType::RealUnsigned
+                | DataType::Decimal(_)
+                | DataType::DecimalUnsigned(_)
+                | DataType::Dec(_)
+                | DataType::DecUnsigned(_)
+                | DataType::Numeric(_)
+        )
+    }
+
+    fn mysql_make_numeric_unsigned(data_type: &mut DataType) {
+        let replacement = match data_type {
+            DataType::TinyInt(w) => Some(DataType::TinyIntUnsigned(*w)),
+            DataType::Int2(w) => Some(DataType::Int2Unsigned(*w)),
+            DataType::SmallInt(w) => Some(DataType::SmallIntUnsigned(*w)),
+            DataType::MediumInt(w) => Some(DataType::MediumIntUnsigned(*w)),
+            DataType::Int(w) => Some(DataType::IntUnsigned(*w)),
+            DataType::Int4(w) => Some(DataType::Int4Unsigned(*w)),
+            DataType::Integer(w) => Some(DataType::IntegerUnsigned(*w)),
+            DataType::BigInt(w) => Some(DataType::BigIntUnsigned(*w)),
+            DataType::Int8(w) => Some(DataType::Int8Unsigned(*w)),
+            DataType::Float(info) => Some(DataType::FloatUnsigned(*info)),
+            DataType::Double(info) => Some(DataType::DoubleUnsigned(*info)),
+            DataType::DoublePrecision => Some(DataType::DoublePrecisionUnsigned),
+            DataType::Real => Some(DataType::RealUnsigned),
+            DataType::Decimal(info) | DataType::Numeric(info) => {
+                Some(DataType::DecimalUnsigned(*info))
+            }
+            DataType::Dec(info) => Some(DataType::DecUnsigned(*info)),
+            _ => None,
+        };
+        if let Some(replacement) = replacement {
+            *data_type = replacement;
+        }
+    }
+
     /// Parse one MySQL stored-program declaration type, preserving its actual
     /// character modifiers. The returned suffix retains native ASCII,
     /// UNICODE, BINARY, CHARACTER SET and COLLATE attributes; BYTE is the
@@ -8619,8 +8716,48 @@ impl<'a> Parser<'a> {
     pub fn parse_mysql_program_type(
         &mut self,
     ) -> Result<(DataType, Vec<ColumnOptionDef>), ParserError> {
-        let data_type = self.parse_data_type()?;
+        let mut data_type = self.parse_data_type_without_conditions()?;
         let mut options = Vec::new();
+        if Self::is_mysql_numeric_data_type(&data_type) {
+            while self.peek_keyword(Keyword::UNSIGNED)
+                || self.peek_keyword(Keyword::SIGNED)
+                || self.peek_keyword(Keyword::ZEROFILL)
+            {
+                if self.parse_keyword(Keyword::ZEROFILL) {
+                    self.mysql_numeric_condition("ZEROFILL");
+                    Self::mysql_make_numeric_unsigned(&mut data_type);
+                } else if self.parse_keyword(Keyword::UNSIGNED) {
+                    Self::mysql_make_numeric_unsigned(&mut data_type);
+                } else {
+                    let _ = self.parse_keyword(Keyword::SIGNED);
+                }
+            }
+        }
+        if dialect_of!(self is MySqlDialect) {
+            let year = matches!(&data_type, DataType::Custom(name, _) if name.to_string().eq_ignore_ascii_case("year"));
+            if year {
+                let mut year_unsigned = false;
+                let mut year_zerofill = false;
+                while self.peek_keyword(Keyword::UNSIGNED)
+                    || self.peek_keyword(Keyword::SIGNED)
+                    || self.peek_keyword(Keyword::ZEROFILL)
+                {
+                    if self.parse_keyword(Keyword::ZEROFILL) {
+                        year_zerofill = true;
+                        self.mysql_numeric_condition("ZEROFILL");
+                    } else if self.parse_keyword(Keyword::UNSIGNED) {
+                        year_unsigned = true;
+                    } else {
+                        let _ = self.parse_keyword(Keyword::SIGNED);
+                    }
+                }
+                self.mysql_year_type_conditions(&data_type, year_unsigned && !year_zerofill)?;
+                if let DataType::Custom(_, modifiers) = &mut data_type {
+                    modifiers.clear();
+                }
+            }
+        }
+        self.mysql_numeric_type_declaration(&mut data_type);
         let character = matches!(
             data_type,
             DataType::Char(_)
@@ -12448,7 +12585,10 @@ impl<'a> Parser<'a> {
                     || matches!(
                         self.peek_token().token,
                         Token::Word(Word {
-                            keyword: Keyword::SELECT | Keyword::WITH,
+                            keyword: Keyword::SELECT
+                                | Keyword::WITH
+                                | Keyword::TABLE
+                                | Keyword::VALUES,
                             ..
                         }) | Token::LParen
                     )) {
@@ -12710,7 +12850,7 @@ impl<'a> Parser<'a> {
             None
         };
 
-        if !dialect_of!(self is PostgreSqlDialect) {
+        if !dialect_of!(self is PostgreSqlDialect | MySqlDialect) {
             let with_options = self.parse_options(Keyword::WITH)?;
             if !with_options.is_empty() {
                 table_options = CreateTableOptions::With(with_options);
@@ -13019,28 +13159,36 @@ impl<'a> Parser<'a> {
             }));
         }
 
-        let value = match self
-            .maybe_parse(|parser| parser.parse_value())?
-            .map(Expr::Value)
-        {
-            Some(expr) => expr,
-            None => Expr::Identifier(self.parse_identifier()?),
-        };
-
-        if [
+        let is_charset_option = [
             "DEFAULT CHARSET",
             "CHARSET",
             "DEFAULT CHARACTER SET",
             "CHARACTER SET",
         ]
         .iter()
-        .any(|name| key.value.eq_ignore_ascii_case(name))
-        {
-            self.mysql_character_option_condition(&value, false)?;
-        } else if ["DEFAULT COLLATE", "COLLATE"]
+        .any(|name| key.value.eq_ignore_ascii_case(name));
+        let is_collate_option = ["DEFAULT COLLATE", "COLLATE"]
             .iter()
-            .any(|name| key.value.eq_ignore_ascii_case(name))
+            .any(|name| key.value.eq_ignore_ascii_case(name));
+
+        let value = if dialect_of!(self is MySqlDialect)
+            && (is_charset_option || is_collate_option)
+            && matches!(self.peek_token_ref().token, Token::MySqlText(_))
         {
+            Expr::Value(self.parse_mysql_system_value(false)?)
+        } else {
+            match self
+                .maybe_parse(|parser| parser.parse_value())?
+                .map(Expr::Value)
+            {
+                Some(expr) => expr,
+                None => Expr::Identifier(self.parse_identifier()?),
+            }
+        };
+
+        if is_charset_option {
+            self.mysql_character_option_condition(&value, false)?;
+        } else if is_collate_option {
             self.mysql_character_option_condition(&value, true)?;
         }
         Ok(Some(SqlOption::KeyValue { key, value }))
@@ -13266,7 +13414,7 @@ impl<'a> Parser<'a> {
                 self.mysql_source_push(&mut options, ColumnOptionDef { name: None, option })?;
             }
             self.mysql_numeric_type_declaration(&mut data_type);
-            self.parse_mysql_column_character_options(&mut options)?;
+            self.parse_mysql_column_character_options(&data_type, &mut options)?;
         }
         loop {
             if self.parse_keyword(Keyword::CONSTRAINT) {
@@ -13296,6 +13444,7 @@ impl<'a> Parser<'a> {
     // existing ColumnOption instead of encoding a warning-replay AST flag.
     fn parse_mysql_column_character_options(
         &mut self,
+        data_type: &DataType,
         options: &mut Vec<ColumnOptionDef>,
     ) -> Result<(), ParserError> {
         let binary_first = self.peek_keyword(Keyword::BINARY);
@@ -13352,6 +13501,14 @@ impl<'a> Parser<'a> {
             if binary_last {
                 self.mysql_character_attribute_condition("BINARY");
             }
+        } else if !binary_first
+            && matches!(data_type, DataType::Char(_) | DataType::Character(_))
+            && self.parse_mysql_word("BYTE")
+        {
+            self.mysql_source_admit_retained("binary".len())?;
+            let mut name = Ident::new("binary");
+            name.span = self.get_current_token().span;
+            self.mysql_program_character_name(options, name, true)?;
         } else if self.parse_keywords(&[Keyword::CHARACTER, Keyword::SET])
             || self.parse_keyword(Keyword::CHARSET)
         {
@@ -14961,12 +15118,6 @@ impl<'a> Parser<'a> {
         &self,
         partitioning: &MySqlPartitionBy,
     ) -> Result<(), ParserError> {
-        let expected_arity = match &partitioning.method {
-            MySqlPartitionMethod::Range { .. } | MySqlPartitionMethod::List { .. } => Some(1),
-            MySqlPartitionMethod::RangeColumns { columns }
-            | MySqlPartitionMethod::ListColumns { columns } => Some(columns.len()),
-            MySqlPartitionMethod::Hash { .. } | MySqlPartitionMethod::Key { .. } => None,
-        };
         let range = matches!(
             &partitioning.method,
             MySqlPartitionMethod::Range { .. } | MySqlPartitionMethod::RangeColumns { .. }
@@ -14980,39 +15131,11 @@ impl<'a> Parser<'a> {
                 "RANGE and LIST partitioning require partition definitions".to_string(),
             ));
         }
-        let mut partition_names = partitioning
-            .definitions
-            .iter()
-            .map(|definition| definition.name.value.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        partition_names.sort_unstable();
-        if partition_names.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(ParserError::ParserError(
-                "duplicate MySQL partition name".to_string(),
-            ));
-        }
         for definition in &partitioning.definitions {
             match (&definition.values, range, list) {
-                (Some(MySqlPartitionValues::LessThan(bounds)), true, false) => {
-                    if expected_arity != Some(bounds.len()) {
-                        return Err(ParserError::ParserError(
-                            "RANGE partition boundary arity does not match its routing input"
-                                .to_string(),
-                        ));
-                    }
-                }
-                (Some(MySqlPartitionValues::In(values)), false, true) => {
-                    if values
-                        .iter()
-                        .any(|value| expected_arity != Some(value.len()))
-                    {
-                        return Err(ParserError::ParserError(
-                            "LIST partition value arity does not match its routing input"
-                                .to_string(),
-                        ));
-                    }
-                }
-                (None, false, false) => {}
+                (Some(MySqlPartitionValues::LessThan(_)), true, false)
+                | (Some(MySqlPartitionValues::In(_)), false, true)
+                | (None, false, false) => {}
                 _ => {
                     return Err(ParserError::ParserError(
                         "partition VALUES clause is not applicable to its partition method"
@@ -15038,22 +15161,12 @@ impl<'a> Parser<'a> {
                 "SUBPARTITION definitions require a SUBPARTITION BY clause".to_string(),
             ));
         }
-        let mut subpartition_names = Vec::new();
         for definition in &partitioning.definitions {
             if explicit_subpartitioning && definition.subpartitions.is_empty() {
                 return Err(ParserError::ParserError(
                     "every partition must define explicit subpartitions".to_string(),
                 ));
             }
-            for subpartition in &definition.subpartitions {
-                subpartition_names.push(subpartition.name.value.to_ascii_lowercase());
-            }
-        }
-        subpartition_names.sort_unstable();
-        if subpartition_names.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(ParserError::ParserError(
-                "duplicate MySQL subpartition name".to_string(),
-            ));
         }
         let explicit_count = partitioning
             .definitions
@@ -15614,8 +15727,11 @@ impl<'a> Parser<'a> {
             let _ = self.parse_keyword(Keyword::COLUMN); // [ COLUMN ]
             let old_name = self.parse_identifier()?;
             let new_name = self.parse_identifier()?;
-            let data_type = self.parse_data_type()?;
-            let mut options = vec![];
+            let (data_type, mut options) = if dialect_of!(self is MySqlDialect) {
+                self.parse_mysql_alter_column_type()?
+            } else {
+                (self.parse_data_type()?, vec![])
+            };
             while let Some(option) = self.parse_optional_column_option()? {
                 options.push(option);
             }
@@ -15632,8 +15748,11 @@ impl<'a> Parser<'a> {
         } else if self.parse_keyword(Keyword::MODIFY) {
             let _ = self.parse_keyword(Keyword::COLUMN); // [ COLUMN ]
             let col_name = self.parse_identifier()?;
-            let data_type = self.parse_data_type()?;
-            let mut options = vec![];
+            let (data_type, mut options) = if dialect_of!(self is MySqlDialect) {
+                self.parse_mysql_alter_column_type()?
+            } else {
+                (self.parse_data_type()?, vec![])
+            };
             while let Some(option) = self.parse_optional_column_option()? {
                 options.push(option);
             }
@@ -18338,6 +18457,48 @@ impl<'a> Parser<'a> {
         Ok(values)
     }
 
+    fn parse_mysql_alter_column_type(
+        &mut self,
+    ) -> Result<(DataType, Vec<ColumnOption>), ParserError> {
+        let mut data_type = self.parse_data_type_without_conditions()?;
+        let mut option_defs = Vec::new();
+        let year = matches!(&data_type, DataType::Custom(name, _) if name.to_string().eq_ignore_ascii_case("year"));
+        if year {
+            let mut year_unsigned = false;
+            let mut year_zerofill = false;
+            while self.peek_keyword(Keyword::UNSIGNED) || self.peek_keyword(Keyword::ZEROFILL) {
+                let token = self.next_token().token;
+                if matches!(&token, Token::Word(word) if word.keyword == Keyword::ZEROFILL) {
+                    year_zerofill = true;
+                    self.mysql_numeric_condition("ZEROFILL");
+                } else {
+                    year_unsigned = true;
+                }
+                self.mysql_source_push(
+                    &mut option_defs,
+                    ColumnOptionDef {
+                        name: None,
+                        option: ColumnOption::DialectSpecific(vec![token]),
+                    },
+                )?;
+            }
+            self.mysql_year_type_conditions(&data_type, year_unsigned && !year_zerofill)?;
+            if let DataType::Custom(_, modifiers) = &mut data_type {
+                modifiers.clear();
+            }
+        }
+        while self.peek_keyword(Keyword::ZEROFILL) {
+            let option = self
+                .parse_optional_column_option()?
+                .expect("actual ZEROFILL option");
+            self.mysql_source_push(&mut option_defs, ColumnOptionDef { name: None, option })?;
+        }
+        self.mysql_numeric_type_declaration(&mut data_type);
+        self.parse_mysql_column_character_options(&data_type, &mut option_defs)?;
+        let options = option_defs.into_iter().map(|def| def.option).collect();
+        Ok((data_type, options))
+    }
+
     /// Parse a SQL datatype (in the context of a CREATE TABLE statement for example)
     pub fn parse_data_type(&mut self) -> Result<DataType, ParserError> {
         let mut ty = self.parse_data_type_without_conditions()?;
@@ -18423,7 +18584,16 @@ impl<'a> Parser<'a> {
                 Keyword::FLOAT8 => Ok(DataType::Float8),
                 Keyword::DOUBLE => {
                     if self.parse_keyword(Keyword::PRECISION) {
-                        if self.parse_keyword(Keyword::UNSIGNED) {
+                        if dialect_of!(self is MySqlDialect)
+                            && self.peek_token_ref().token == Token::LParen
+                        {
+                            let precision = self.parse_exact_number_optional_precision_scale()?;
+                            if self.parse_keyword(Keyword::UNSIGNED) {
+                                Ok(DataType::DoubleUnsigned(precision))
+                            } else {
+                                Ok(DataType::Double(precision))
+                            }
+                        } else if self.parse_keyword(Keyword::UNSIGNED) {
                             Ok(DataType::DoublePrecisionUnsigned)
                         } else {
                             Ok(DataType::DoublePrecision)
@@ -18548,10 +18718,28 @@ impl<'a> Parser<'a> {
                 Keyword::NVARCHAR => {
                     Ok(DataType::Nvarchar(self.parse_optional_character_length()?))
                 }
-                Keyword::NCHAR => Ok(DataType::Nchar(self.parse_optional_character_length()?)),
-                Keyword::NATIONAL => {
-                    if self.parse_keyword(Keyword::CHAR) || self.parse_keyword(Keyword::CHARACTER) {
+                Keyword::NCHAR => {
+                    if dialect_of!(self is MySqlDialect)
+                        && (self.parse_keyword(Keyword::VARCHAR)
+                            || self.parse_keyword(Keyword::VARYING))
+                    {
+                        Ok(DataType::Nvarchar(self.parse_optional_character_length()?))
+                    } else {
                         Ok(DataType::Nchar(self.parse_optional_character_length()?))
+                    }
+                }
+                Keyword::NATIONAL => {
+                    if dialect_of!(self is MySqlDialect) && self.parse_keyword(Keyword::VARCHAR) {
+                        Ok(DataType::Nvarchar(self.parse_optional_character_length()?))
+                    } else if self.parse_keyword(Keyword::CHAR)
+                        || self.parse_keyword(Keyword::CHARACTER)
+                    {
+                        if dialect_of!(self is MySqlDialect) && self.parse_keyword(Keyword::VARYING)
+                        {
+                            Ok(DataType::Nvarchar(self.parse_optional_character_length()?))
+                        } else {
+                            Ok(DataType::Nchar(self.parse_optional_character_length()?))
+                        }
                     } else {
                         self.expected_ref("CHAR or CHARACTER after NATIONAL", self.peek_token_ref())
                     }
@@ -20501,8 +20689,6 @@ impl<'a> Parser<'a> {
         let modifier_keyword =
             self.parse_one_of_keywords(&[Keyword::CONNECTION, Keyword::QUERY, Keyword::MUTATION]);
 
-        let id = self.parse_literal_uint()?;
-
         let modifier = match modifier_keyword {
             Some(Keyword::CONNECTION) => Some(KillType::Connection),
             Some(Keyword::QUERY) => Some(KillType::Query),
@@ -20518,6 +20704,25 @@ impl<'a> Parser<'a> {
             }
             _ => None,
         };
+
+        if dialect_of!(self is MySqlDialect) {
+            let expr = self.parse_expr()?;
+            if let Expr::Value(ValueWithSpan {
+                value: Value::Number(n, false),
+                ..
+            }) = &expr
+            {
+                if let Ok(id) = n.parse::<u64>() {
+                    return Ok(Statement::Kill { modifier, id });
+                }
+            }
+            return Ok(Statement::MySqlKill {
+                modifier,
+                expr: Box::new(expr),
+            });
+        }
+
+        let id = self.parse_literal_uint()?;
 
         Ok(Statement::Kill { modifier, id })
     }
@@ -23192,6 +23397,7 @@ impl<'a> Parser<'a> {
                     Keyword::NoKeyword
                 };
 
+                let mut is_mysql_outer_join = false;
                 let join_operator_type = match peek_keyword {
                     Keyword::INNER | Keyword::JOIN => {
                         let inner = self.parse_keyword(Keyword::INNER); // [ INNER ]
@@ -23214,6 +23420,7 @@ impl<'a> Parser<'a> {
                         match join_type {
                             Some(Keyword::OUTER) => {
                                 self.expect_keyword_is(Keyword::JOIN)?;
+                                is_mysql_outer_join = true;
                                 if is_left {
                                     JoinOperator::LeftOuter
                                 } else {
@@ -23237,6 +23444,7 @@ impl<'a> Parser<'a> {
                                 }
                             }
                             Some(Keyword::JOIN) => {
+                                is_mysql_outer_join = true;
                                 if is_left {
                                     JoinOperator::Left
                                 } else {
@@ -23264,6 +23472,7 @@ impl<'a> Parser<'a> {
                         let _ = self.next_token(); // consume FULL
                         let _ = self.parse_keyword(Keyword::OUTER); // [ OUTER ]
                         self.expect_keyword_is(Keyword::JOIN)?;
+                        is_mysql_outer_join = true;
                         JoinOperator::FullOuter
                     }
                     Keyword::OUTER => {
@@ -23281,7 +23490,27 @@ impl<'a> Parser<'a> {
                 };
                 let mut relation = self.parse_table_factor()?;
 
-                if !self
+                if dialect_of!(self is MySqlDialect)
+                    && !natural
+                    && is_mysql_outer_join
+                    && !matches!(
+                        self.peek_token_ref().token,
+                        Token::Word(Word {
+                            keyword: Keyword::ON | Keyword::USING,
+                            ..
+                        })
+                    )
+                    && self.peek_mysql_join_start()
+                {
+                    let nested = self.parse_joins()?;
+                    relation = TableFactor::NestedJoin {
+                        table_with_joins: Box::new(TableWithJoins {
+                            relation,
+                            joins: nested,
+                        }),
+                        alias: None,
+                    };
+                } else if !self
                     .dialect
                     .supports_left_associative_joins_without_parens()
                     && self.peek_parens_less_nested_join()
@@ -23302,8 +23531,71 @@ impl<'a> Parser<'a> {
                 }
             };
             joins.push(join);
+            if dialect_of!(self is MySqlDialect) {
+                let mut unmatched_constraint = false;
+                while matches!(
+                    self.peek_token_ref().token,
+                    Token::Word(Word {
+                        keyword: Keyword::ON | Keyword::USING,
+                        ..
+                    })
+                ) {
+                    let target_idx = joins.iter().rposition(|j| {
+                        matches!(
+                            j.join_operator,
+                            JoinOperator::Inner(JoinConstraint::None)
+                                | JoinOperator::Join(JoinConstraint::None)
+                                | JoinOperator::CrossJoin(JoinConstraint::None)
+                                | JoinOperator::StraightJoin(JoinConstraint::None)
+                        )
+                    });
+                    if let Some(idx) = target_idx.filter(|&idx| idx + 1 < joins.len()) {
+                        let nested = joins.split_off(idx + 1);
+                        let mut target = joins.pop().expect("join index within bounds");
+                        target.relation = TableFactor::NestedJoin {
+                            table_with_joins: Box::new(TableWithJoins {
+                                relation: target.relation,
+                                joins: nested,
+                            }),
+                            alias: None,
+                        };
+                        let constraint = self.parse_join_constraint(false)?;
+                        match &mut target.join_operator {
+                            JoinOperator::Inner(c)
+                            | JoinOperator::Join(c)
+                            | JoinOperator::CrossJoin(c)
+                            | JoinOperator::StraightJoin(c) => *c = constraint,
+                            _ => unreachable!(),
+                        }
+                        joins.push(target);
+                    } else {
+                        unmatched_constraint = true;
+                        break;
+                    }
+                }
+                if unmatched_constraint {
+                    break;
+                }
+            }
         }
         Ok(joins)
+    }
+
+    fn peek_mysql_join_start(&self) -> bool {
+        matches!(
+            self.peek_token_ref().token,
+            Token::Word(Word {
+                keyword: Keyword::JOIN
+                    | Keyword::INNER
+                    | Keyword::CROSS
+                    | Keyword::STRAIGHT_JOIN
+                    | Keyword::LEFT
+                    | Keyword::RIGHT
+                    | Keyword::FULL
+                    | Keyword::NATURAL,
+                ..
+            })
+        )
     }
 
     fn peek_parens_less_nested_join(&self) -> bool {

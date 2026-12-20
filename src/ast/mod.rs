@@ -4225,6 +4225,8 @@ pub enum MySqlTableMaintenanceOperation {
     Analyze,
     /// Check tables for errors with `CHECK TABLE`.
     Check,
+    /// Report table checksums with `CHECKSUM TABLE`.
+    Checksum,
     /// Reorganize table and index storage with `OPTIMIZE TABLE`.
     Optimize,
     /// Repair supported table storage with `REPAIR TABLE`.
@@ -4236,6 +4238,7 @@ impl fmt::Display for MySqlTableMaintenanceOperation {
         f.write_str(match self {
             Self::Analyze => "ANALYZE",
             Self::Check => "CHECK",
+            Self::Checksum => "CHECKSUM",
             Self::Optimize => "OPTIMIZE",
             Self::Repair => "REPAIR",
         })
@@ -5460,6 +5463,14 @@ pub enum Statement {
         /// The id of the process to kill.
         id: u64,
     },
+    /// MySQL `KILL [CONNECTION | QUERY] <expr>` when the target is not a plain
+    /// unsigned integer literal.
+    MySqlKill {
+        /// Optional kill modifier (`CONNECTION` or `QUERY`).
+        modifier: Option<KillType>,
+        /// Target thread id expression.
+        expr: Box<Expr>,
+    },
     /// ```sql
     /// [EXPLAIN | DESC | DESCRIBE] TABLE
     /// ```
@@ -5972,6 +5983,15 @@ impl fmt::Display for Statement {
                 }
 
                 write!(f, "{id}")
+            }
+            Statement::MySqlKill { modifier, expr } => {
+                write!(f, "KILL ")?;
+
+                if let Some(m) = modifier {
+                    write!(f, "{m} ")?;
+                }
+
+                write!(f, "{expr}")
             }
             Statement::ExplainTable {
                 describe_alias,
