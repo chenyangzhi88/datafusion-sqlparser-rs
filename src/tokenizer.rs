@@ -4971,9 +4971,20 @@ impl<'a> Tokenizer<'a> {
                 loop {
                     if transformed.is_none() && raw.ascii_units.is_some() {
                         let bytes = &raw.bytes()[raw.offset..];
-                        let len = bytes.iter().take(1024).take_while(|&&byte| {
-                            byte.is_ascii() && byte != quote && !matches!(byte, b'\\' | b'\n')
-                        }).count();
+                        // Scan at most one cancellation quantum. The slow path
+                        // still owns escapes, doubled delimiters and locations.
+                        let chunk = &bytes[..bytes.len().min(1024)];
+                        let len = if chunk.is_ascii()
+                            && !chunk.contains(&quote)
+                            && !chunk.contains(&b'\\')
+                            && !chunk.contains(&b'\n')
+                        {
+                            chunk.len()
+                        } else {
+                            chunk.iter().position(|&byte| {
+                                !byte.is_ascii() || byte == quote || matches!(byte, b'\\' | b'\n')
+                            }).unwrap_or(chunk.len())
+                        };
                         if len != 0 {
                             raw.advance_ascii_run(len).map_err(&fail)?;
                         }
