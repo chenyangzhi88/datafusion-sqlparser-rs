@@ -3541,6 +3541,8 @@ pub enum MySqlValuesDigestToken {
     Punctuation(u8),
     /// A number with an optional unary sign.
     Number(Option<u8>),
+    /// A validated character set introducer before a literal.
+    CharsetIntroducer,
     /// A quoted string.
     String,
     /// The NULL literal.
@@ -3574,6 +3576,7 @@ impl<'a> MySqlTokenCursor<'a> {
                     }
                     digest.push(1100, true);
                 }
+                MySqlValuesDigestToken::CharsetIntroducer => digest.push(852, false),
                 MySqlValuesDigestToken::String => digest.push(1100, false),
                 MySqlValuesDigestToken::Null => {
                     digest.push(627, false);
