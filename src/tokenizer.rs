@@ -1485,6 +1485,8 @@ pub trait MySqlSourceAdapter {
     /// Returns the captured native client charset name, not one inferred by
     /// successfully decoding the input as UTF-8.
     fn client_charset(&self) -> &str;
+    /// Whether REAL uses the single precision FLOAT domain in this SQL mode.
+    fn real_as_float(&self) -> bool { false }
     /// Returns the native minimum byte width. MySQL source admission requires
     /// one; wider connection/result charsets do not make wider client SQL legal.
     fn client_min_width(&self) -> u8;
@@ -3539,6 +3541,8 @@ pub enum MySqlValuesDigestToken {
     Punctuation(u8),
     /// A number with an optional unary sign.
     Number(Option<u8>),
+    /// A validated character set introducer before a literal.
+    CharsetIntroducer,
     /// A quoted string.
     String,
     /// The NULL literal.
@@ -3572,6 +3576,7 @@ impl<'a> MySqlTokenCursor<'a> {
                     }
                     digest.push(1100, true);
                 }
+                MySqlValuesDigestToken::CharsetIntroducer => digest.push(852, false),
                 MySqlValuesDigestToken::String => digest.push(1100, false),
                 MySqlValuesDigestToken::Null => {
                     digest.push(627, false);
@@ -3844,6 +3849,11 @@ impl<'a> MySqlTokenCursor<'a> {
             .adapter
             .deprecated_character_syntax(syntax, replacement);
     }
+    /// REAL(M,D) is resolved using the same mode as the raw source.
+    pub fn real_as_float(&self) -> bool {
+        self.state.raw.as_ref().expect("raw cursor").adapter.real_as_float()
+    }
+
     /// Forward this actual charset-name production on the same Source owner.
     pub fn deprecated_character_set(&self, charset: &str) {
         self.state
@@ -4961,9 +4971,20 @@ impl<'a> Tokenizer<'a> {
                 loop {
                     if transformed.is_none() && raw.ascii_units.is_some() {
                         let bytes = &raw.bytes()[raw.offset..];
-                        let len = bytes.iter().take(1024).take_while(|&&byte| {
-                            byte.is_ascii() && byte != quote && !matches!(byte, b'\\' | b'\n')
-                        }).count();
+                        // Scan at most one cancellation quantum. The slow path
+                        // still owns escapes, doubled delimiters and locations.
+                        let chunk = &bytes[..bytes.len().min(1024)];
+                        let len = if chunk.is_ascii()
+                            && !chunk.contains(&quote)
+                            && !chunk.contains(&b'\\')
+                            && !chunk.contains(&b'\n')
+                        {
+                            chunk.len()
+                        } else {
+                            chunk.iter().position(|&byte| {
+                                !byte.is_ascii() || byte == quote || matches!(byte, b'\\' | b'\n')
+                            }).unwrap_or(chunk.len())
+                        };
                         if len != 0 {
                             raw.advance_ascii_run(len).map_err(&fail)?;
                         }

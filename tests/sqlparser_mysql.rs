@@ -6613,3 +6613,84 @@ fn saved_program_preserves_source_failure_before_callback_diagnostic() {
         }
     }
 }
+
+#[test]
+fn mysql_account_hosts_use_contiguous_lexemes() {
+    for account in ["'test_grant'@127.0.0.1", "u@127.0.0.1", "'u'@my.host.com", "u@localhost"] {
+        for prefix in [
+            "REVOKE SELECT ON client_test_db.test_grant FROM",
+            "GRANT INSERT, UPDATE, SELECT ON client_test_db.test_grant TO",
+        ] {
+            let sql = format!("{prefix} {account}");
+            let parsed = sqlparser::parser::Parser::parse_sql(&MySqlDialect {}, &sql).unwrap();
+            assert!(parsed[0].to_string().ends_with(account), "{sql}");
+        }
+    }
+    for account in ["u@@hostname", "'u'@@hostname", "u@ 127.0.0.1", "u@127. 0.0.1", "'u'@my .host", "u@my./**/host"] {
+        let sql = format!("GRANT SELECT ON db.t TO {account}");
+        assert!(sqlparser::parser::Parser::parse_sql(&MySqlDialect {}, &sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn mysql_table_maintenance_targets() {
+    mysql().verified_stmt("ALTER TABLE t1 ORDER BY t1.id, c DESC");
+    mysql().one_statement_parses_to("FLUSH TABLE t1, db.t2", "FLUSH TABLES t1, db.t2");
+    mysql().verified_stmt("FLUSH TABLES WITH READ LOCK");
+}
+
+#[test]
+fn mysql_signed_numeric_column_options() {
+    for ty in [
+        "DECIMAL(10,5)",
+        "DEC(7,3)",
+        "NUMERIC(8,2)",
+        "FIXED(6,1)",
+        "FLOAT",
+        "DOUBLE",
+        "DOUBLE PRECISION",
+        "REAL",
+        "BIGINT",
+    ] {
+        let signed = format!("CREATE TABLE t (n {ty} SIGNED NOT NULL)");
+        let ordinary = format!("CREATE TABLE t (n {ty} NOT NULL)");
+        assert_eq!(
+            mysql().parse_sql_statements(&signed).unwrap()[0].to_string(),
+            mysql().parse_sql_statements(&ordinary).unwrap()[0].to_string(),
+        );
+    }
+}
+
+#[test]
+fn mysql_nested_join_and_type_options() {
+    for query in [
+        "SELECT t1.*, t2.* FROM { oj t2 LEFT OUTER JOIN t1 ON (t1.a=t2.a) }",
+        "SELECT * FROM t1 JOIN (t3, t4) ON t1.a=t4.a",
+        "SELECT * FROM t1 JOIN (t2, t3 LEFT JOIN t4 ON t3.a=t4.a) ON t1.a=t2.a",
+        "SELECT WEIGHT_STRING('abc', 1, 2, 0xC0), WEIGHT_STRING(0xC0)",
+        "SELECT WEIGHT_STRING('a' AS CHAR(4) LEVEL 1-2), WEIGHT_STRING('b' AS BINARY(1))",
+        "CREATE TABLE t(c REAL(1,0), d DOUBLE(2,0), f FLOAT(3,0), n NUMERIC(0,0))",
+        "SET character_set_database = sjis",
+    ] {
+        mysql().parse_sql_statements(query).unwrap();
+    }
+    mysql().one_statement_parses_to(
+        "CREATE DATABASE db DEFAULT CHARACTER SET latin1 CHARACTER SET latin2",
+        "CREATE DATABASE db DEFAULT CHARACTER SET latin2",
+    );
+}
+
+#[test]
+fn mysql_serial_column_expands_type_and_constraints() {
+    mysql().one_statement_parses_to(
+        "CREATE TABLE t (id SERIAL)",
+        "CREATE TABLE t (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE)",
+    );
+}
+
+#[test]
+fn mysql_quoted_engine_and_nested_scalar_set_operation() {
+    mysql().one_statement_parses_to("CREATE TABLE t (n INT) ENGINE='HEAP'", "CREATE TABLE t (n INT) ENGINE = HEAP");
+    mysql().verified_stmt("SELECT 3 > ((SELECT COUNT(a) FROM t GROUP BY a LIMIT 2) INTERSECT ALL SELECT 1)");
+    mysql().verified_stmt("SELECT ((SELECT 1) + 2)");
+}
