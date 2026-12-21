@@ -1373,8 +1373,11 @@ impl<'a> Parser<'a> {
             ));
         }
         let start = self.index;
-        let body = compile_body(&mut self)?;
+        let body = compile_body(&mut self);
+        // The cursor can yield EOF after a source failure. Preserve the original
+        // error before propagating a callback diagnostic about the missing token.
         self.check_source_error()?;
+        let body = body?;
         let (occurrence, _) = self.mysql_source_range(start, self.index)?;
         let _ = self.consume_token(&Token::SemiColon);
         if self.peek_token_ref().token != Token::EOF {

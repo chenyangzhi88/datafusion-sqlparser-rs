@@ -25,9 +25,13 @@ use matches::assert_matches;
 use sqlparser::ast::MysqlInsertPriority::{Delayed, HighPriority, LowPriority};
 use sqlparser::ast::*;
 use sqlparser::dialect::{GenericDialect, MySqlDialect};
-use sqlparser::parser::{ParserError, ParserOptions};
+use sqlparser::parser::{Parser, ParserError, ParserOptions};
 use sqlparser::tokenizer::Span;
 use sqlparser::tokenizer::Token;
+use sqlparser::tokenizer::{
+    MySqlLexicalUnit, MySqlSourceAdapter, MySqlSourceError, MySqlSourceErrorKind,
+};
+use std::sync::Arc;
 use test_utils::*;
 
 #[macro_use]
@@ -5674,61 +5678,67 @@ fn parse_character_array_cast_retains_charset_and_binary_modifier_without_changi
     }
 }
 
+#[derive(Default)]
+struct AsciiProgramSource {
+    failure: std::cell::Cell<Option<MySqlSourceErrorKind>>,
+}
+impl MySqlSourceAdapter for AsciiProgramSource {
+    fn client_charset(&self) -> &str {
+        "ascii"
+    }
+    fn client_min_width(&self) -> u8 {
+        1
+    }
+    fn lexical_unit(&self, input: &[u8]) -> Result<MySqlLexicalUnit, MySqlSourceError> {
+        let byte = *input.first().ok_or("missing fixture byte")?;
+        Ok(MySqlLexicalUnit {
+            width: 1,
+            expected_width: 1,
+            state: 0,
+            valid: byte.is_ascii(),
+            ascii: byte.is_ascii(),
+            space: byte.is_ascii_whitespace(),
+            control: byte.is_ascii_control(),
+            identifier: byte.is_ascii_alphanumeric() || byte == b'_',
+        })
+    }
+    fn system_identifier(
+        &self,
+        bytes: &[u8],
+        _: bool,
+    ) -> Result<(String, SqlSourceAdmission), MySqlSourceError> {
+        Ok((
+            String::from_utf8(bytes.to_vec()).map_err(|_| "non-ASCII fixture identifier")?,
+            self.admit(bytes.len())?,
+        ))
+    }
+    fn system_text(
+        &self,
+        _: &MySqlText,
+    ) -> Result<(String, SqlSourceAdmission), MySqlSourceError> {
+        Err("these program fixtures have no system-text conversion".into())
+    }
+    fn admit(&self, _: usize) -> Result<SqlSourceAdmission, MySqlSourceError> {
+        if let Some(kind) = self.failure.get() {
+            return Err(MySqlSourceError {
+                kind,
+                message: "source admission refused".into(),
+            });
+        }
+        Ok(SqlSourceAdmission::new(Arc::new(())))
+    }
+}
+
 // These existing trigger inputs are ASCII. The standalone parser retains the
 // PSM source; the product's PSM compiler owns action semantics and execution.
 fn assert_mysql_trigger_source(sql: &str, action: &str, mut expected_header: CreateTrigger) {
-    use sqlparser::parser::Parser;
-    use sqlparser::tokenizer::{MySqlLexicalUnit, MySqlSourceAdapter, MySqlSourceError};
-    use std::sync::Arc;
-
-    struct AsciiTriggerSource;
-    impl MySqlSourceAdapter for AsciiTriggerSource {
-        fn client_charset(&self) -> &str {
-            "ascii"
-        }
-        fn client_min_width(&self) -> u8 {
-            1
-        }
-        fn lexical_unit(&self, input: &[u8]) -> Result<MySqlLexicalUnit, MySqlSourceError> {
-            let byte = *input.first().ok_or("missing fixture byte")?;
-            Ok(MySqlLexicalUnit {
-                width: 1,
-                expected_width: 1,
-                state: 0,
-                valid: byte.is_ascii(),
-                ascii: byte.is_ascii(),
-                space: byte.is_ascii_whitespace(),
-                control: byte.is_ascii_control(),
-                identifier: byte.is_ascii_alphanumeric() || byte == b'_',
-            })
-        }
-        fn system_identifier(
-            &self,
-            bytes: &[u8],
-            _: bool,
-        ) -> Result<(String, SqlSourceAdmission), MySqlSourceError> {
-            Ok((
-                String::from_utf8(bytes.to_vec()).map_err(|_| "non-ASCII fixture identifier")?,
-                self.admit(bytes.len())?,
-            ))
-        }
-        fn system_text(
-            &self,
-            _: &MySqlText,
-        ) -> Result<(String, SqlSourceAdmission), MySqlSourceError> {
-            Err("these trigger fixtures have no system-text conversion".into())
-        }
-        fn admit(&self, _: usize) -> Result<SqlSourceAdmission, MySqlSourceError> {
-            Ok(SqlSourceAdmission::new(Arc::new(())))
-        }
-    }
     assert!(sql.is_ascii());
     let owner = SqlSourceOwner::adopt(
         sql.as_bytes().to_vec(),
         SqlSourceAdmission::new(Arc::new(())),
     );
     let dialect = MySqlDialect {};
-    let adapter = AsciiTriggerSource;
+    let adapter = AsciiProgramSource::default();
     let (parsed, program) = Parser::new(&dialect)
         .try_with_mysql_source(owner.occurrence(0..sql.len()).unwrap(), &adapter)
         .unwrap()
@@ -6565,4 +6575,41 @@ fn parse_mysql_update_table_reference_list() {
         "UPDATE a, b JOIN c ON b.id = c.id SET a.n = c.n",
         "UPDATE a CROSS JOIN (b JOIN c ON b.id = c.id) SET a.n = c.n",
     );
+}
+
+#[test]
+fn saved_program_preserves_source_failure_before_callback_diagnostic() {
+    let dialect = MySqlDialect {};
+    for failure in [
+        Some(MySqlSourceErrorKind::ResourceExhausted),
+        Some(MySqlSourceErrorKind::Cancelled),
+        Some(MySqlSourceErrorKind::DeadlineExceeded),
+        None,
+    ] {
+        let adapter = AsciiProgramSource::default();
+        let sql = b"BEGIN DO 1; END";
+        let owner = SqlSourceOwner::adopt(sql.to_vec(), SqlSourceAdmission::new(Arc::new(())));
+        let parser = Parser::new(&dialect)
+            .try_with_mysql_source(owner.occurrence(0..sql.len()).unwrap(), &adapter)
+            .unwrap();
+        let result = parser.parse_mysql_source_program("ascii", "ascii", |parser| {
+            adapter.failure.set(failure);
+            while parser.peek_token().token != Token::EOF {
+                parser.next_token();
+            }
+            Err::<(), _>(ParserError::ParserError("body rejected".into()))
+        });
+        let error = result.err().expect("callback rejected the body");
+        match failure {
+            Some(MySqlSourceErrorKind::ResourceExhausted) => {
+                assert_matches!(error, ParserError::ResourceExhausted(_))
+            }
+            Some(MySqlSourceErrorKind::Cancelled) => assert_eq!(error, ParserError::Cancelled),
+            Some(MySqlSourceErrorKind::DeadlineExceeded) => {
+                assert_eq!(error, ParserError::DeadlineExceeded)
+            }
+            None => assert_eq!(error, ParserError::ParserError("body rejected".into())),
+            _ => unreachable!(),
+        }
+    }
 }
