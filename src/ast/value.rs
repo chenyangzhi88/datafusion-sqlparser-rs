@@ -1204,6 +1204,7 @@ pub struct SqlCppLedger(Arc<SqlCppLedgerOwner>);
 
 #[derive(Debug)]
 struct SqlCppLedgerOwner {
+    piece_admission: Option<SqlSourceAdmission>,
     pieces: Vec<SqlCppPiece>,
     source_charset: &'static str,
     connection_charset: &'static str,
@@ -1213,6 +1214,17 @@ struct SqlCppLedgerOwner {
 }
 
 impl SqlCppLedger {
+    /// Release token provenance after the final consumer of an immediate statement.
+    /// A stored node with its own ledger reference still needs every piece.
+    pub fn release_unshared_pieces(&mut self) -> bool {
+        let Some(owner) = Arc::get_mut(&mut self.0) else { return false; };
+        if owner.piece_admission.is_none() {return false;}
+        owner.pieces = Vec::new();
+        owner.piece_admission = None;
+        true
+    }
+
+
     /// Returns the shared ledger header and Arc counter allocation size.
     /// The piece and admission Vec allocations require their own caller leases.
     pub fn owner_allocation_bytes() -> usize {
@@ -1229,7 +1241,20 @@ impl SqlCppLedger {
         source_charset: &'static str,
         connection_charset: &'static str,
     ) -> Self {
+        Self::adopt_statement(pieces, admissions, container, owner, source_charset, connection_charset, None)
+    }
+
+    pub(crate) fn adopt_statement(
+        pieces: Vec<SqlCppPiece>,
+        admissions: Vec<SqlSourceAdmission>,
+        container: SqlSourceAdmission,
+        owner: SqlSourceAdmission,
+        source_charset: &'static str,
+        connection_charset: &'static str,
+        piece_admission: Option<SqlSourceAdmission>,
+    ) -> Self {
         Self(Arc::new(SqlCppLedgerOwner {
+            piece_admission,
             pieces,
             source_charset,
             connection_charset,

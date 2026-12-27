@@ -713,6 +713,7 @@ pub struct MySqlParsedStatement<Body = Statement> {
     /// Exact grammar-consumed secret literal occurrences, not a SQL_TEXT scan
     /// or inferred password spelling. No spans are issued for filled tokens.
     pub secret_spans: Vec<SqlSourceOccurrence>,
+    cpp_admission: Option<SqlSourceAdmission>,
     admissions: Vec<SqlSourceAdmission>,
     admissions_admission: SqlSourceAdmission,
 }
@@ -727,6 +728,7 @@ impl<Body> MySqlParsedStatement<Body> {
             consumed_end: self.consumed_end,
             cpp: self.cpp,
             secret_spans: self.secret_spans,
+            cpp_admission: self.cpp_admission,
             admissions: self.admissions,
             admissions_admission: self.admissions_admission,
         }
@@ -743,19 +745,20 @@ impl<Body> MySqlParsedStatement<Body> {
         source_charset: &'static str,
         connection_charset: &'static str,
     ) -> crate::ast::SqlCppLedger {
-        crate::ast::SqlCppLedger::adopt(
+        crate::ast::SqlCppLedger::adopt_statement(
             core::mem::take(&mut self.cpp),
             core::mem::take(&mut self.admissions),
             self.admissions_admission.clone(),
             owner,
             source_charset,
             connection_charset,
+            self.cpp_admission.take(),
         )
     }
     /// Move the AST to its sole prepared binding while retaining the original
     /// source/CPP leases. No second AST is kept merely to own those leases.
     pub fn into_owned_parts(
-        self,
+        mut self,
     ) -> (
         Body,
         SqlSourceOccurrence,
@@ -764,6 +767,7 @@ impl<Body> MySqlParsedStatement<Body> {
         SqlSourceAdmission,
         Vec<SqlSourceOccurrence>,
     ) {
+        self.admissions.extend(self.cpp_admission);
         (
             self.statement,
             self.source_occurrence,
@@ -1256,7 +1260,6 @@ impl<'a> Parser<'a> {
             cursor.into_cpp();
         cpp.truncate(cpp_end.min(cpp.len()));
         admissions.append(&mut cursor_admissions);
-        admissions.extend(cpp_admission);
         admissions.extend(container_admission);
         admissions.extend(self.mysql_secret_admission);
         Ok(Some((
@@ -1265,6 +1268,7 @@ impl<'a> Parser<'a> {
                 source_occurrence,
                 consumed_end,
                 cpp,
+                cpp_admission,
                 secret_spans: self.mysql_secret_spans,
                 admissions,
                 admissions_admission,
